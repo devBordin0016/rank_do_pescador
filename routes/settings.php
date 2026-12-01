@@ -2,15 +2,10 @@
 
 use Illuminate\Support\Facades\Route;
 
-Route::middleware(['auth'])->group(function () {
+// "Minha conta": cada usuário (administrador ou operador) altera o próprio nome, e-mail e senha
+Route::middleware(['auth', 'perfil:admin,operador'])->group(function () {
     Route::redirect('settings', 'settings/profile');
 
     Route::livewire('settings/profile', 'pages::settings.profile')->name('profile.edit');
-});
-
-Route::middleware(['auth', 'verified'])->group(function () {
-    Route::livewire('settings/appearance', 'pages::settings.appearance')->name('appearance.edit');
-
-    Route::livewire('settings/security', 'pages::settings.security')
-        ->name('security.edit');
+    Route::livewire('settings/security', 'pages::settings.security')->name('security.edit');
 });

@@ -8,7 +8,6 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
@@ -25,7 +24,6 @@ use Illuminate\Support\Str;
  * @property string|null $remember_token
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
- * @property-read Pescador|null $pescador
  */
 #[Fillable(['name', 'email', 'password', 'perfil', 'ativo'])]
 #[Hidden(['password', 'remember_token'])]
@@ -47,14 +45,6 @@ class User extends Authenticatable
         ];
     }
 
-    /**
-     * Dados de pescador (só existe quando perfil = pescador).
-     */
-    public function pescador(): HasOne
-    {
-        return $this->hasOne(Pescador::class);
-    }
-
     public function isAdmin(): bool
     {
         return $this->perfil === Perfil::Admin;
@@ -63,11 +53,6 @@ class User extends Authenticatable
     public function isOperador(): bool
     {
         return $this->perfil === Perfil::Operador;
-    }
-
-    public function isPescador(): bool
-    {
-        return $this->perfil === Perfil::Pescador;
     }
 
     /**

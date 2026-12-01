@@ -2,12 +2,14 @@
 
 namespace App\Models;
 
+use App\Concerns\InvalidaRanking;
 use App\Support\Peso;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 /**
  * Um peixe pesado no torneio.
@@ -19,7 +21,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $peso_gramas
  * @property int $tempo
  * @property int|null $raia
- * @property \Illuminate\Support\Carbon|null $cancelada_em
+ * @property Carbon|null $cancelada_em
  * @property-read string $peso_formatado
  */
 #[Fillable([
@@ -28,6 +30,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 ])]
 class TorneioCaptura extends Model
 {
+    use InvalidaRanking;
+
     protected $table = 'torneio_capturas';
 
     protected function casts(): array

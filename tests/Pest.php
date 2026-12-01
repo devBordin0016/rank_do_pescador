@@ -1,5 +1,11 @@
 <?php
 
+use App\Models\Peixe;
+use App\Models\Pescador;
+use App\Models\Torneio;
+use App\Models\TorneioCaptura;
+use App\Models\TorneioEquipe;
+use App\Models\TorneioInscricao;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -44,7 +50,40 @@ expect()->extend('toBeOne', function () {
 |
 */
 
-function something()
+/**
+ * Monta $quantas equipes completas no torneio, com pescadores novos.
+ *
+ * @return array<int, TorneioEquipe>
+ */
+function criarEquipesNoTorneio(Torneio $torneio, int $quantas): array
 {
-    // ..
+    $equipes = [];
+
+    for ($i = 1; $i <= $quantas; $i++) {
+        $equipe = $torneio->equipes()->create(['nome' => "Equipe {$i}", 'ordem' => $i]);
+
+        foreach (Pescador::factory()->count($torneio->pescadores_por_equipe)->create() as $pescador) {
+            TorneioInscricao::create([
+                'torneio_id' => $torneio->id,
+                'pescador_id' => $pescador->id,
+                'equipe_id' => $equipe->id,
+            ]);
+        }
+
+        $equipes[] = $equipe;
+    }
+
+    return $equipes;
+}
+
+/** Registra a pesagem de um peixe para o inscrito (na Etapa 1, se não disser outra) */
+function registrarPeixe(TorneioInscricao $inscricao, int $gramas, ?Peixe $peixe = null, int $etapa = 1): TorneioCaptura
+{
+    return TorneioCaptura::create([
+        'torneio_id' => $inscricao->torneio_id,
+        'inscricao_id' => $inscricao->id,
+        'peixe_id' => ($peixe ?? Peixe::firstOrCreate(['nome' => 'Tambaqui'], ['ativo' => true]))->id,
+        'peso_gramas' => $gramas,
+        'tempo' => $etapa,
+    ]);
 }

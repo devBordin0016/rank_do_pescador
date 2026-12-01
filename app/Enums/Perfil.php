@@ -7,21 +7,19 @@ namespace App\Enums;
  *
  * - Admin: faz tudo (cadastros, torneios, usuários, relatórios).
  * - Operador: registra a pesagem dos peixes para os pescadores.
- * - Pescador: só acompanha o ranking do torneio pelo celular.
- *             É cadastrado na tela Pescadores, nunca na tela Usuários.
+ *
+ * Pescador não é usuário: é só um cadastro (tela Pescadores), sem login.
  */
 enum Perfil: string
 {
     case Admin = 'admin';
     case Operador = 'operador';
-    case Pescador = 'pescador';
 
     public function label(): string
     {
         return match ($this) {
             self::Admin => 'Administrador',
             self::Operador => 'Operador',
-            self::Pescador => 'Pescador',
         };
     }
 
@@ -36,8 +34,7 @@ enum Perfil: string
     }
 
     /**
-     * Lista para selects da equipe: ['admin' => 'Administrador', ...]
-     * O pescador fica de fora de propósito.
+     * Lista para selects: ['admin' => 'Administrador', 'operador' => 'Operador']
      *
      * @return array<string, string>
      */

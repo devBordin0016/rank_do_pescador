@@ -2,15 +2,16 @@
 
 use App\Enums\StatusTorneio;
 use App\Models\Peixe;
-use App\Models\Pescador;
 use App\Models\Torneio;
 use App\Models\TorneioCaptura;
 use App\Models\TorneioCapturaHistorico;
 use App\Models\TorneioInscricao;
-use App\Models\TorneioRaia;
+use App\Models\TorneioInscricaoOcorrencia;
+use App\Support\DistribuicaoRaias;
 use App\Support\Peso;
 use Flux\Flux;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -23,6 +24,7 @@ new #[Title('Pesagem')] class extends Component {
     // ---- Registrar pesagem ----
     public string $busca = '';
     public ?int $inscricaoId = null;
+    public ?int $equipeRaiaId = null;   // equipe encontrada pela raia (falta escolher quem pegou)
     public ?int $peixeId = null;
     public string $peso = '';
 
@@ -32,9 +34,12 @@ new #[Title('Pesagem')] class extends Component {
     public string $editPeso = '';
     public string $motivo = '';
 
-    // ---- Ocorrências ----
+    // ---- Ocorrências (desistência) ----
     public $ocInscricaoId = '';
-    public $ocNovoPescadorId = '';
+
+    // ---- Ajustar horários da etapa (só administrador) ----
+    public string $ajusteInicio = '';
+    public string $ajusteTermino = '';
 
     public function mount(): void
     {
@@ -48,22 +53,79 @@ new #[Title('Pesagem')] class extends Component {
         abort_unless($u?->ativo && ($u->isAdmin() || $u->isOperador()), 403);
     }
 
+    /** A tela trocou de torneio nesta requisição (a ação pedida deve ser cancelada) */
+    private bool $trocouTorneio = false;
+
+    /**
+     * Roda em toda atualização da tela (a cada 20 s e a cada clique):
+     * se o torneio desta aba foi encerrado ou outro foi iniciado, troca sozinha.
+     */
+    public function hydrate(): void
+    {
+        $this->conferirTorneio();
+    }
+
     #[Computed]
     public function torneio(): ?Torneio
     {
-        $t = $this->torneioId ? Torneio::find($this->torneioId) : null;
-        $t?->sincronizarTempo();
+        return $this->torneioId ? Torneio::find($this->torneioId) : null;
+    }
+
+    /** Troca para o torneio em andamento agora (ou nenhum), limpa o formulário e avisa */
+    private function conferirTorneio(): void
+    {
+        $atual = Torneio::emAndamento();
+
+        if ($this->torneioId === $atual?->id) {
+            return;
+        }
+
+        $antigo = $this->torneioId ? Torneio::find($this->torneioId) : null;
+
+        $this->torneioId = $atual?->id;
+        $this->trocouTorneio = true;
+        $this->reset([
+            'busca', 'inscricaoId', 'equipeRaiaId', 'peixeId', 'peso',
+            'editCapturaId', 'editPeixeId', 'editPeso', 'motivo',
+            'ocInscricaoId', 'ajusteInicio', 'ajusteTermino',
+        ]);
+        $this->resetValidation();
+        unset($this->torneio);
+
+        Flux::modals()->close();
+        Flux::toast(variant: 'warning', duration: 10000, text: match (true) {
+            $antigo && $atual => "O torneio \"{$antigo->nome}\" foi encerrado. Agora a pesagem é do torneio \"{$atual->nome}\".",
+            (bool) $antigo => "O torneio \"{$antigo->nome}\" foi encerrado. A pesagem está fechada.",
+            default => "O torneio \"{$atual->nome}\" foi iniciado. A pesagem já está liberada.",
+        });
+    }
+
+    /**
+     * Garante que o torneio continua em andamento antes de qualquer alteração.
+     * Se a tela estava desatualizada, troca de torneio e cancela a ação, sem gravar nada.
+     */
+    private function torneioAtivo(): Torneio
+    {
+        $this->autorizar();
+
+        $t = $this->trocouTorneio || ! $this->torneioId ? null : Torneio::find($this->torneioId);
+
+        if (! $t?->isEmAndamento()) {
+            $this->conferirTorneio();
+
+            throw ValidationException::withMessages([
+                'torneio' => 'O torneio desta tela mudou. Confira antes de continuar.',
+            ]);
+        }
 
         return $t;
     }
 
-    /** Garante que o torneio continua em andamento antes de qualquer alteração */
-    private function torneioAtivo(): Torneio
+    /** Ajustes de horário são só do administrador */
+    private function torneioAtivoAdmin(): Torneio
     {
-        $this->autorizar();
-        $t = Torneio::findOrFail($this->torneioId);
-        abort_unless($t->isEmAndamento(), 403, 'Este torneio não está em andamento.');
-        $t->sincronizarTempo();
+        $t = $this->torneioAtivo();
+        abort_unless(auth()->user()->isAdmin(), 403, 'Só o administrador ajusta os horários.');
 
         return $t;
     }
@@ -72,41 +134,77 @@ new #[Title('Pesagem')] class extends Component {
     // Busca do pescador: nº da raia (no tempo atual) ou nome/apelido
     // =====================================================================
 
+    /**
+     * Digitou um número: procura quem está nessa raia na etapa atual.
+     * Individual: já seleciona o pescador. Equipes: mostra a equipe para escolher quem pegou
+     * (se só sobrou um integrante ativo, já seleciona ele).
+     */
     public function updatedBusca(): void
     {
         $this->inscricaoId = null;
+        $this->equipeRaiaId = null;
         $t = $this->torneio;
         $termo = trim($this->busca);
 
-        if ($t && ctype_digit($termo)) {
-            $raia = TorneioRaia::where('torneio_id', $t->id)
-                ->where('tempo', $t->tempo_atual)
-                ->where('raia', (int) $termo)
-                ->first();
+        if (! $t || ! $t->tempo_atual || ! ctype_digit($termo)) {
+            return;
+        }
 
-            if ($raia && TorneioInscricao::whereKey($raia->inscricao_id)->where('situacao', 'ativo')->exists()) {
-                $this->inscricaoId = $raia->inscricao_id;
+        $naRaia = (new DistribuicaoRaias($t))->naRaia($t->tempo_atual, (int) $termo);
+        if (! $naRaia) {
+            return;
+        }
+
+        if (! $t->isEquipe()) {
+            if (TorneioInscricao::whereKey($naRaia->inscricao_id)->where('situacao', 'ativo')->exists()) {
+                $this->inscricaoId = $naRaia->inscricao_id;
             }
+            return;
+        }
+
+        $ativos = TorneioInscricao::where('equipe_id', $naRaia->equipe_id)->where('situacao', 'ativo')->pluck('id');
+        if ($ativos->count() === 1) {
+            $this->inscricaoId = $ativos->first();
+        } elseif ($ativos->isNotEmpty()) {
+            $this->equipeRaiaId = $naRaia->equipe_id;
         }
     }
 
+    /** Integrantes ativos da equipe encontrada pela raia */
     #[Computed]
-    public function sugestoes()
+    public function integrantesDaRaia()
     {
-        $termo = trim($this->busca);
-        if (! $this->torneioId || $this->inscricaoId || mb_strlen($termo) < 2 || ctype_digit($termo)) {
+        if (! $this->equipeRaiaId || $this->inscricaoId) {
             return collect();
         }
 
         return TorneioInscricao::query()
             ->select('torneio_inscricoes.*')
             ->join('pescadores', 'pescadores.id', '=', 'torneio_inscricoes.pescador_id')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with(['pescador.user', 'equipe'])
+            ->with(['pescador', 'equipe'])
+            ->where('torneio_inscricoes.torneio_id', $this->torneioId)
+            ->where('torneio_inscricoes.equipe_id', $this->equipeRaiaId)
+            ->where('torneio_inscricoes.situacao', 'ativo')
+            ->orderBy('pescadores.nome')
+            ->get();
+    }
+
+    #[Computed]
+    public function sugestoes()
+    {
+        $termo = trim($this->busca);
+        if (! $this->torneioId || $this->inscricaoId || $this->equipeRaiaId || mb_strlen($termo) < 2 || ctype_digit($termo)) {
+            return collect();
+        }
+
+        return TorneioInscricao::query()
+            ->select('torneio_inscricoes.*')
+            ->join('pescadores', 'pescadores.id', '=', 'torneio_inscricoes.pescador_id')
+            ->with(['pescador', 'equipe'])
             ->where('torneio_inscricoes.torneio_id', $this->torneioId)
             ->where('torneio_inscricoes.situacao', 'ativo')
-            ->where(fn ($q) => $q->where('users.name', 'like', "%{$termo}%")->orWhere('pescadores.apelido', 'like', "%{$termo}%"))
-            ->orderBy('users.name')
+            ->where(fn ($q) => $q->where('pescadores.nome', 'like', "%{$termo}%")->orWhere('pescadores.apelido', 'like', "%{$termo}%"))
+            ->orderBy('pescadores.nome')
             ->limit(8)
             ->get();
     }
@@ -116,6 +214,12 @@ new #[Title('Pesagem')] class extends Component {
         $this->inscricaoId = $inscricaoId;
     }
 
+    /** Volta para a escolha do integrante da equipe (ou limpa a seleção) */
+    public function trocarPescador(): void
+    {
+        $this->inscricaoId = null;
+    }
+
     #[Computed]
     public function selecionado(): ?array
     {
@@ -123,7 +227,7 @@ new #[Title('Pesagem')] class extends Component {
             return null;
         }
 
-        $ins = TorneioInscricao::with(['pescador.user', 'equipe'])
+        $ins = TorneioInscricao::with(['pescador', 'equipe'])
             ->where('torneio_id', $this->torneioId)
             ->find($this->inscricaoId);
 
@@ -131,7 +235,7 @@ new #[Title('Pesagem')] class extends Component {
             return null;
         }
 
-        $raia = TorneioRaia::where('inscricao_id', $ins->id)->where('tempo', $this->torneio->tempo_atual)->value('raia');
+        $raia = (new DistribuicaoRaias($this->torneio))->raiaDoPescador($ins, $this->torneio->tempo_atual);
         $tot = TorneioCaptura::validas()->where('inscricao_id', $ins->id)
             ->selectRaw('count(*) as qtd, coalesce(sum(peso_gramas), 0) as total')->first();
 
@@ -163,8 +267,13 @@ new #[Title('Pesagem')] class extends Component {
     {
         $t = $this->torneioAtivo();
 
+        if (! $t->tempo_atual) {
+            $this->addError('busca', 'Clique em "Iniciar Etapa 1" antes de registrar pesagens.');
+            return;
+        }
+
         $ins = $this->inscricaoId
-            ? TorneioInscricao::with('pescador.user')->where('torneio_id', $t->id)->find($this->inscricaoId)
+            ? TorneioInscricao::with('pescador')->where('torneio_id', $t->id)->find($this->inscricaoId)
             : null;
 
         if (! $ins) {
@@ -188,7 +297,7 @@ new #[Title('Pesagem')] class extends Component {
             return;
         }
 
-        $raia = TorneioRaia::where('inscricao_id', $ins->id)->where('tempo', $t->tempo_atual)->value('raia');
+        $raia = (new DistribuicaoRaias($t))->raiaDoPescador($ins, $t->tempo_atual);
 
         TorneioCaptura::create([
             'torneio_id' => $t->id,
@@ -202,7 +311,7 @@ new #[Title('Pesagem')] class extends Component {
 
         Flux::toast(variant: 'success', text: 'Registrado: '.Peso::formatar($gramas)." de {$peixe->nome} para {$ins->pescador->nome_exibicao}".($raia ? " (raia {$raia})" : '').'.');
 
-        $this->reset(['busca', 'inscricaoId', 'peixeId', 'peso']);
+        $this->reset(['busca', 'inscricaoId', 'equipeRaiaId', 'peixeId', 'peso']);
         $this->resetValidation();
         $this->dispatch('pesagem-registrada');
     }
@@ -214,7 +323,7 @@ new #[Title('Pesagem')] class extends Component {
             return collect();
         }
 
-        return TorneioCaptura::with(['inscricao.pescador.user', 'peixe', 'historico.user'])
+        return TorneioCaptura::with(['inscricao.pescador', 'peixe', 'historico.user'])
             ->where('torneio_id', $this->torneioId)
             ->latest('id')
             ->limit(15)
@@ -315,7 +424,7 @@ new #[Title('Pesagem')] class extends Component {
     }
 
     // =====================================================================
-    // Ocorrências: desistência e substituição
+    // Ocorrências: desistência (não existe substituição de pescador)
     // =====================================================================
 
     #[Computed]
@@ -328,99 +437,175 @@ new #[Title('Pesagem')] class extends Component {
         return TorneioInscricao::query()
             ->select('torneio_inscricoes.*')
             ->join('pescadores', 'pescadores.id', '=', 'torneio_inscricoes.pescador_id')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with(['pescador.user', 'equipe'])
+            ->with(['pescador', 'equipe'])
             ->where('torneio_inscricoes.torneio_id', $this->torneioId)
             ->where('torneio_inscricoes.situacao', 'ativo')
-            ->orderBy('users.name')
+            ->orderBy('pescadores.nome')
             ->get();
     }
 
-    #[Computed]
-    public function pescadoresLivres()
-    {
-        if (! $this->torneioId) {
-            return collect();
-        }
-
-        return Pescador::query()
-            ->select('pescadores.*')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with('user')
-            ->where('users.ativo', true)
-            ->whereNotIn('pescadores.id', TorneioInscricao::where('torneio_id', $this->torneioId)->select('pescador_id'))
-            ->orderBy('users.name')
-            ->get();
-    }
-
-    public function abrirOcorrencia(string $tipo): void
+    public function abrirDesistencia(): void
     {
         $this->torneioAtivo();
-        $this->reset(['ocInscricaoId', 'ocNovoPescadorId']);
+        $this->reset('ocInscricaoId');
         $this->resetValidation();
-        Flux::modal($tipo === 'desistencia' ? 'desistencia' : 'substituicao')->show();
+        Flux::modal('desistencia')->show();
     }
 
     public function confirmarDesistencia(): void
     {
         $t = $this->torneioAtivo();
-        $ins = TorneioInscricao::with('pescador.user')->where('torneio_id', $t->id)->where('situacao', 'ativo')->find((int) $this->ocInscricaoId);
+        $ins = TorneioInscricao::with('pescador')->where('torneio_id', $t->id)->where('situacao', 'ativo')->find((int) $this->ocInscricaoId);
 
         if (! $ins) {
             $this->addError('ocInscricaoId', 'Escolha quem desistiu.');
             return;
         }
 
-        $ins->update(['situacao' => 'desistiu', 'desistiu_em' => now()]);
+        $ins->desistir(auth()->id());
 
         Flux::modal('desistencia')->close();
-        Flux::toast(text: "{$ins->pescador->user->name} desistiu e saiu do ranking.");
+        Flux::toast(text: "{$ins->pescador->nome} desistiu e saiu do ranking.");
     }
 
-    public function confirmarSubstituicao(): void
+    /**
+     * Desistentes do torneio, com quem marcou e quando (última ocorrência).
+     */
+    #[Computed]
+    public function desistentes()
+    {
+        if (! $this->torneioId) {
+            return collect();
+        }
+
+        return TorneioInscricao::query()
+            ->select('torneio_inscricoes.*')
+            ->join('pescadores', 'pescadores.id', '=', 'torneio_inscricoes.pescador_id')
+            ->with(['pescador', 'equipe', 'ocorrencias.user'])
+            ->where('torneio_inscricoes.torneio_id', $this->torneioId)
+            ->where('torneio_inscricoes.situacao', 'desistiu')
+            ->orderBy('pescadores.nome')
+            ->get();
+    }
+
+    /** Últimas ocorrências do torneio: quem marcou e quem desfez cada desistência */
+    #[Computed]
+    public function historicoOcorrencias()
+    {
+        if (! $this->torneioId) {
+            return collect();
+        }
+
+        return TorneioInscricaoOcorrencia::query()
+            ->with(['user', 'inscricao.pescador'])
+            ->whereHas('inscricao', fn ($q) => $q->where('torneio_id', $this->torneioId))
+            ->latest('id')
+            ->limit(10)
+            ->get();
+    }
+
+    /** Desistência marcada por engano: o pescador volta ao ranking */
+    public function desfazerDesistencia(int $inscricaoId): void
     {
         $t = $this->torneioAtivo();
-        $ins = TorneioInscricao::with('pescador.user')->where('torneio_id', $t->id)->where('situacao', 'ativo')->find((int) $this->ocInscricaoId);
-        $novo = Pescador::with('user')->find((int) $this->ocNovoPescadorId);
+        $ins = TorneioInscricao::with('pescador')->where('torneio_id', $t->id)->findOrFail($inscricaoId);
 
-        if (! $ins) {
-            $this->addError('ocInscricaoId', 'Escolha quem vai sair.');
-            return;
-        }
-        if (! $novo || ! $novo->user->ativo) {
-            $this->addError('ocNovoPescadorId', 'Escolha quem vai entrar.');
-            return;
-        }
-        if (TorneioInscricao::where('torneio_id', $t->id)->where('pescador_id', $novo->id)->exists()) {
-            $this->addError('ocNovoPescadorId', 'Este pescador já está no torneio.');
+        if (! $ins->desfazerDesistencia(auth()->id())) {
+            Flux::toast(variant: 'danger', text: "{$ins->pescador->nome} não está como desistente.");
             return;
         }
 
-        $saiu = $ins->pescador->user->name;
+        Flux::toast(variant: 'success', text: "Desistência desfeita: {$ins->pescador->nome} voltou ao ranking e as pesagens dele voltaram a contar.");
+    }
 
-        $ins->update([
-            'pescador_original_id' => $ins->pescador_original_id ?: $ins->pescador_id,
-            'pescador_id' => $novo->id,
-            'substituido_em' => now(),
+    // =====================================================================
+    // Relógio das etapas e encerramento
+    // =====================================================================
+
+    /** Operador ou administrador: começa a etapa na hora do clique */
+    public function iniciarEtapa(int $numero): void
+    {
+        $t = $this->torneioAtivo();
+        $erro = $t->iniciarEtapa($numero, auth()->id());
+
+        if ($erro) {
+            Flux::toast(variant: 'danger', text: $erro);
+        } else {
+            Flux::toast(variant: 'success', text: "Etapa {$numero} iniciada às {$t->etapaAtual()->iniciada_em->format('H:i')}. Termina às {$t->fimEtapaAtual()->format('H:i')}.");
+        }
+
+        unset($this->torneio);
+    }
+
+    /** +5 min, +10 min na etapa que está rodando */
+    public function prorrogarEtapa(int $minutos): void
+    {
+        abort_unless(in_array($minutos, [5, 10], true), 400);
+        $t = $this->torneioAtivoAdmin();
+        $erro = $t->prorrogarEtapa($minutos);
+
+        Flux::toast(
+            variant: $erro ? 'danger' : 'success',
+            text: $erro ?? "Etapa {$t->tempo_atual} prorrogada em {$minutos} min. Agora termina às {$t->fimEtapaAtual()->format('H:i')}.",
+        );
+        unset($this->torneio);
+    }
+
+    /** O organizador apitou antes do relógio */
+    public function encerrarEtapa(): void
+    {
+        $t = $this->torneioAtivoAdmin();
+        $erro = $t->encerrarEtapaAgora();
+
+        Flux::toast(
+            variant: $erro ? 'danger' : 'success',
+            text: $erro ?? "Etapa {$t->tempo_atual} encerrada às {$t->fimEtapaAtual()->format('H:i')}.",
+        );
+        unset($this->torneio);
+    }
+
+    public function abrirAjuste(): void
+    {
+        $t = $this->torneioAtivoAdmin();
+        $etapa = $t->etapaAtual();
+        abort_unless($etapa, 400);
+
+        $this->ajusteInicio = $etapa->iniciada_em->format('H:i');
+        $this->ajusteTermino = $etapa->termina_em->format('H:i');
+        $this->resetValidation();
+
+        Flux::modal('ajustar-horarios')->show();
+    }
+
+    /** Corrige a hora real de início e de término da etapa atual */
+    public function salvarAjuste(): void
+    {
+        $t = $this->torneioAtivoAdmin();
+        $etapa = $t->etapaAtual();
+        abort_unless($etapa, 400);
+
+        $this->validate([
+            'ajusteInicio' => ['required', 'date_format:H:i'],
+            'ajusteTermino' => ['required', 'date_format:H:i'],
+        ], [
+            'ajusteInicio.date_format' => 'Use o formato 08:20.',
+            'ajusteTermino.date_format' => 'Use o formato 10:00.',
         ]);
 
-        Flux::modal('substituicao')->close();
-        Flux::toast(variant: 'success', text: "{$novo->user->name} entrou no lugar de {$saiu}, mantendo a raia e o peso já feito.");
-    }
+        // Mesmo dia em que a etapa começou
+        $dia = $etapa->iniciada_em;
+        $inicio = $dia->setTimeFromTimeString($this->ajusteInicio);
+        $termino = $dia->setTimeFromTimeString($this->ajusteTermino);
 
-    // =====================================================================
-    // Tempos e encerramento
-    // =====================================================================
-
-    public function avancarTempo(): void
-    {
-        $t = $this->torneioAtivo();
-
-        if ($t->avancarTempo()) {
-            Flux::toast(variant: 'success', text: "Tempo {$t->tempo_atual} iniciado. Todos trocam de raia.");
-        } else {
-            Flux::toast(variant: 'danger', text: 'Este já é o último tempo.');
+        $erro = $t->ajustarHorariosEtapa($inicio, $termino);
+        if ($erro) {
+            $this->addError('ajusteInicio', $erro);
+            return;
         }
+
+        Flux::modal('ajustar-horarios')->close();
+        Flux::toast(variant: 'success', text: "Etapa {$etapa->numero}: das {$this->ajusteInicio} às {$this->ajusteTermino}.");
+        unset($this->torneio);
     }
 
     public function encerrarTorneio(): void
@@ -434,7 +619,7 @@ new #[Title('Pesagem')] class extends Component {
         $this->redirectRoute('torneios.index', navigate: true);
     }
 
-    /** Chamado pelo relógio da tela quando o tempo zera */
+    /** Chamado pelo relógio da tela quando a etapa termina */
     public function atualizar(): void
     {
         unset($this->torneio);
@@ -454,58 +639,108 @@ new #[Title('Pesagem')] class extends Component {
     @else
         @php
             $t = $this->torneio;
-            $esgotado = $t->temposEsgotados();
-            $fimIso = $t->fimTempoAtual()?->toIso8601String();
+            $ehAdmin = auth()->user()->isAdmin();
+            $etapa = $t->etapaAtual();
+            $rodando = $t->etapaRodando();
+            $proxima = $t->proximaEtapa();
+            $fimIso = $t->fimEtapaAtual()?->toIso8601String();
             $sel = $this->selecionado;
             $gramas = $this->pesoGramas;
         @endphp
 
-        {{-- Cabeçalho do torneio + relógio --}}
-        <section class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dde8ec] bg-white px-5 py-4">
-            <div class="flex flex-col">
-                <span class="flex items-center gap-2 text-lg font-bold text-[#003457]">
-                    <span class="size-2.5 rounded-full bg-green-600"></span>{{ $t->nome }}
-                </span>
-                <span class="text-sm text-[#5b6f7c]">Em andamento · {{ $t->nomeModalidade() }} · {{ $this->totalPesagens }} pesagens</span>
-            </div>
+        {{-- Cabeçalho do torneio + relógio das etapas --}}
+        <section class="flex flex-col gap-4 rounded-2xl border border-[#dde8ec] bg-white px-5 py-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-col">
+                    <span class="flex items-center gap-2 text-lg font-bold text-[#003457]">
+                        <span class="size-2.5 rounded-full bg-green-600"></span>{{ $t->nome }}
+                    </span>
+                    <span class="text-sm text-[#5b6f7c]">Em andamento · {{ $t->nomeModalidade() }} · {{ $this->totalPesagens }} pesagens</span>
+                </div>
 
-            <div class="flex flex-wrap items-center gap-3">
-                <span wire:key="relogio-{{ $t->tempo_atual }}-{{ $fimIso }}"
-                    x-data="{
-                        fim: new Date('{{ $fimIso }}').getTime(),
-                        resta: '',
-                        avisou: false,
-                        tick() {
-                            const s = Math.max(0, Math.floor((this.fim - Date.now()) / 1000));
-                            const h = String(Math.floor(s / 3600)).padStart(2, '0');
-                            const m = String(Math.floor(s % 3600 / 60)).padStart(2, '0');
-                            const x = String(s % 60).padStart(2, '0');
-                            this.resta = h + ':' + m + ':' + x;
-                            if (s === 0 && ! this.avisou) { this.avisou = true; $wire.atualizar(); }
-                        }
-                    }"
-                    x-init="tick(); setInterval(() => tick(), 1000)"
-                    class="flex items-center gap-2 rounded-full px-3.5 py-1.5 font-bold text-white {{ $esgotado ? 'bg-[#b45309]' : 'bg-[#003457]' }}">
-                    <flux:icon.clock class="size-5" />
-                    @if ($esgotado)
-                        Tempos encerrados · aguardando encerrar
-                    @else
-                        Tempo {{ $t->tempo_atual }} de {{ $t->qtd_tempos }} · faltam <span x-text="resta" class="tabular-nums"></span>
-                    @endif
-                </span>
-
-                @if ($t->tempo_atual < $t->qtd_tempos)
-                    <flux:button wire:click="avancarTempo"
-                        wire:confirm="Encerrar o Tempo {{ $t->tempo_atual }} agora e começar o Tempo {{ $t->tempo_atual + 1 }}? Todos trocam de raia.">
-                        Avançar tempo
-                    </flux:button>
-                @endif
-
-                @if (auth()->user()->isAdmin())
+                @if ($ehAdmin)
                     <flux:button variant="danger" icon="stop-circle" wire:click="encerrarTorneio"
                         wire:confirm="Encerrar o torneio {{ $t->nome }}? A pesagem fecha e o resultado fica final.">
                         Encerrar torneio
                     </flux:button>
+                @endif
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 border-t border-[#edf3f5] pt-4">
+                @if ($t->aguardandoEtapa1())
+                    {{-- Ninguém iniciou ainda --}}
+                    <span class="flex items-center gap-2 rounded-full bg-[#e7eef1] px-3.5 py-1.5 font-bold text-[#23394a]">
+                        <flux:icon.clock class="size-5" />
+                        Aguardando o início da Etapa 1
+                    </span>
+                    <flux:button variant="primary" icon="play" wire:click="iniciarEtapa(1)"
+                        wire:confirm="Iniciar a Etapa 1 agora? O relógio começa a contar a partir deste clique.">
+                        Iniciar Etapa 1
+                    </flux:button>
+                @elseif ($rodando)
+                    {{-- Etapa rodando --}}
+                    <span wire:key="relogio-{{ $t->tempo_atual }}-{{ $fimIso }}"
+                        x-data="{
+                            fim: new Date('{{ $fimIso }}').getTime(),
+                            resta: '',
+                            avisou: false,
+                            tick() {
+                                const s = Math.max(0, Math.floor((this.fim - Date.now()) / 1000));
+                                const h = String(Math.floor(s / 3600)).padStart(2, '0');
+                                const m = String(Math.floor(s % 3600 / 60)).padStart(2, '0');
+                                const x = String(s % 60).padStart(2, '0');
+                                this.resta = h + ':' + m + ':' + x;
+                                if (s === 0 && ! this.avisou) { this.avisou = true; $wire.atualizar(); }
+                            }
+                        }"
+                        x-init="tick(); setInterval(() => tick(), 1000)"
+                        class="flex items-center gap-2 rounded-full bg-[#003457] px-3.5 py-1.5 font-bold text-white">
+                        <flux:icon.clock class="size-5" />
+                        Etapa {{ $t->tempo_atual }} de {{ $t->qtd_tempos }} · faltam <span x-text="resta" class="tabular-nums"></span>
+                    </span>
+                    <span class="text-sm text-[#4a5f6e]">
+                        Começou {{ $etapa->iniciada_em->format('H:i') }} · termina <strong class="text-[#003457]">{{ $etapa->termina_em->format('H:i') }}</strong>
+                    </span>
+
+                    @if ($ehAdmin)
+                        <span class="flex flex-wrap gap-2 sm:ms-auto">
+                            <flux:button size="sm" wire:click="prorrogarEtapa(5)">+5 min</flux:button>
+                            <flux:button size="sm" wire:click="prorrogarEtapa(10)">+10 min</flux:button>
+                            <flux:button size="sm" icon="pencil-square" wire:click="abrirAjuste">Ajustar horários</flux:button>
+                            <flux:button size="sm" variant="danger" wire:click="encerrarEtapa"
+                                wire:confirm="Encerrar a Etapa {{ $t->tempo_atual }} agora? O relógio para e começa o intervalo.">
+                                Encerrar etapa
+                            </flux:button>
+                        </span>
+                    @endif
+                @elseif ($proxima)
+                    {{-- Intervalo (troca de raia ou almoço) --}}
+                    <span class="flex items-center gap-2 rounded-full bg-[#b45309] px-3.5 py-1.5 font-bold text-white">
+                        <flux:icon.pause class="size-5" />
+                        {{ $t->emAlmoco() ? 'Almoço' : 'Intervalo – troca de raia' }}
+                    </span>
+                    <span class="text-sm text-[#4a5f6e]">
+                        Etapa {{ $t->tempo_atual }} terminou às {{ $etapa?->termina_em->format('H:i') }}. Pesagens agora contam para a Etapa {{ $t->tempo_atual }}.
+                    </span>
+                    <span class="flex flex-wrap gap-2 sm:ms-auto">
+                        @if ($ehAdmin)
+                            <flux:button size="sm" icon="pencil-square" wire:click="abrirAjuste">Ajustar horários</flux:button>
+                        @endif
+                        <flux:button variant="primary" icon="play" wire:click="iniciarEtapa({{ $proxima }})"
+                            wire:confirm="Iniciar a Etapa {{ $proxima }} agora? Todos já trocaram de raia?">
+                            Iniciar Etapa {{ $proxima }}
+                        </flux:button>
+                    </span>
+                @else
+                    {{-- Todas as etapas terminaram --}}
+                    <span class="flex items-center gap-2 rounded-full bg-[#b45309] px-3.5 py-1.5 font-bold text-white">
+                        <flux:icon.flag class="size-5" />
+                        Etapas encerradas · aguardando encerrar o torneio
+                    </span>
+                    <span class="text-sm text-[#4a5f6e]">Última etapa terminou às {{ $etapa?->termina_em->format('H:i') }}.</span>
+                    @if ($ehAdmin)
+                        <flux:button size="sm" icon="pencil-square" wire:click="abrirAjuste" class="sm:ms-auto">Ajustar horários</flux:button>
+                    @endif
                 @endif
             </div>
         </section>
@@ -516,7 +751,9 @@ new #[Title('Pesagem')] class extends Component {
                 x-on:pesagem-registrada.window="$nextTick(() => $refs.busca.focus())">
                 <div class="flex flex-col gap-1">
                     <h1 class="text-[26px] font-bold leading-tight text-[#003457]">Registrar pesagem</h1>
-                    <p class="text-sm text-[#5b6f7c]">Digite a raia ou o nome do pescador, escolha o peixe e o peso</p>
+                    <p class="text-sm text-[#5b6f7c]">
+                        {{ $t->isEquipe() ? 'Digite a raia (e toque em quem pegou) ou o nome do pescador, escolha o peixe e o peso' : 'Digite a raia ou o nome do pescador, escolha o peixe e o peso' }}
+                    </p>
                 </div>
 
                 {{-- 1. Pescador --}}
@@ -530,17 +767,39 @@ new #[Title('Pesagem')] class extends Component {
 
                     @if ($sel)
                         <div class="flex items-center gap-3 rounded-xl border-2 border-[#008291] bg-[#f2fafb] p-3">
-                            <x-pescador-avatar :url="$sel['ins']->pescador->foto_url" :nome="$sel['ins']->pescador->user->name" size="48" />
+                            <x-pescador-avatar :url="$sel['ins']->pescador->foto_url" :nome="$sel['ins']->pescador->nome" size="48" />
                             <span class="flex min-w-0 flex-1 flex-col">
                                 <span class="truncate text-[17px] font-bold">{{ $sel['ins']->pescador->nome_exibicao }}</span>
                                 <span class="text-sm text-[#4a5f6e]">
-                                    {{ $sel['raia'] ? 'Raia '.$sel['raia'].' no Tempo '.$t->tempo_atual : 'Sem raia neste tempo' }}{{ $sel['ins']->equipe ? ' · '.$sel['ins']->equipe->nome : '' }}
+                                    {{ $sel['raia'] ? 'Raia '.$sel['raia'].' na Etapa '.$t->tempo_atual : 'Sem raia nesta etapa' }}{{ $sel['ins']->equipe ? ' · '.$sel['ins']->equipe->nome : '' }}
                                 </span>
                             </span>
                             <span class="flex flex-col items-end">
                                 <span class="text-[13px] text-[#5b6f7c]">até agora</span>
                                 <span class="font-bold text-[#003457]">{{ \App\Support\Peso::formatar($sel['total']) }} · {{ $sel['qtd'] }} {{ $sel['qtd'] === 1 ? 'peixe' : 'peixes' }}</span>
+                                @if ($equipeRaiaId)
+                                    <button type="button" wire:click="trocarPescador" class="mt-1 text-[13px] font-semibold text-[#006b78] underline">Trocar integrante</button>
+                                @endif
                             </span>
+                        </div>
+                    @elseif ($this->integrantesDaRaia->isNotEmpty())
+                        {{-- Equipe encontrada pela raia: quem pegou o peixe? --}}
+                        @php
+                            $equipeDaRaia = $this->integrantesDaRaia->first()->equipe;
+                        @endphp
+                        <div class="flex flex-col gap-2.5 rounded-xl border-2 border-[#008291] bg-[#f2fafb] p-3">
+                            <span class="text-sm text-[#23394a]">
+                                Raia {{ trim($busca) }} na Etapa {{ $t->tempo_atual }} · <strong>{{ $equipeDaRaia?->nome }}</strong> · quem pegou o peixe?
+                            </span>
+                            <div class="grid gap-2 sm:grid-cols-2">
+                                @foreach ($this->integrantesDaRaia as $integrante)
+                                    <button type="button" wire:key="int-{{ $integrante->id }}" wire:click="selecionar({{ $integrante->id }})"
+                                        class="flex min-h-14 items-center gap-3 rounded-xl border border-[#c9d8de] bg-white px-3 py-2 text-left font-semibold hover:border-[#008291]">
+                                        <x-pescador-avatar :url="$integrante->pescador->foto_url" :nome="$integrante->pescador->nome" size="36" />
+                                        <span class="min-w-0 flex-1 truncate text-[16px]">{{ $integrante->pescador->nome_exibicao }}</span>
+                                    </button>
+                                @endforeach
+                            </div>
                         </div>
                     @elseif ($this->sugestoes->isNotEmpty())
                         <ul class="flex flex-col overflow-hidden rounded-xl border border-[#dde8ec]">
@@ -548,8 +807,8 @@ new #[Title('Pesagem')] class extends Component {
                                 <li wire:key="sug-{{ $s->id }}">
                                     <button type="button" wire:click="selecionar({{ $s->id }})"
                                         class="flex min-h-12 w-full items-center gap-3 border-b border-[#edf3f5] px-3 py-2 text-left hover:bg-[#f2fafb]">
-                                        <x-pescador-avatar :url="$s->pescador->foto_url" :nome="$s->pescador->user->name" size="32" />
-                                        <span class="flex-1 font-semibold">{{ $s->pescador->user->name }}</span>
+                                        <x-pescador-avatar :url="$s->pescador->foto_url" :nome="$s->pescador->nome" size="32" />
+                                        <span class="flex-1 font-semibold">{{ $s->pescador->nome }}</span>
                                         <span class="text-sm text-[#5b6f7c]">{{ $s->equipe?->nome }}</span>
                                     </button>
                                 </li>
@@ -557,7 +816,7 @@ new #[Title('Pesagem')] class extends Component {
                         </ul>
                     @elseif (trim($busca) !== '')
                         <p class="text-sm text-[#b45309]">
-                            {{ ctype_digit(trim($busca)) ? 'Ninguém na raia '.trim($busca).' no Tempo '.$t->tempo_atual.'.' : 'Nenhum pescador encontrado.' }}
+                            {{ ctype_digit(trim($busca)) ? 'Ninguém na raia '.trim($busca).' na Etapa '.$t->tempo_atual.'.' : 'Nenhum pescador encontrado.' }}
                         </p>
                     @endif
                 </div>
@@ -615,11 +874,11 @@ new #[Title('Pesagem')] class extends Component {
                         @forelse ($this->ultimas as $c)
                             <li wire:key="cap-{{ $c->id }}" class="grid grid-cols-[48px_36px_minmax(0,1fr)_auto_40px] items-center gap-3 border-b border-[#edf3f5] py-2.5 last:border-0 {{ $c->cancelada_em ? 'opacity-50' : '' }}">
                                 <span class="text-[13px] text-[#5b6f7c]">{{ $c->created_at->format('H:i') }}</span>
-                                <x-pescador-avatar :url="$c->inscricao->pescador->foto_url" :nome="$c->inscricao->pescador->user->name" size="36" />
+                                <x-pescador-avatar :url="$c->inscricao->pescador->foto_url" :nome="$c->inscricao->pescador->nome" size="36" />
                                 <span class="flex min-w-0 flex-col">
                                     <span class="truncate font-semibold">{{ $c->inscricao->pescador->nome_exibicao }}</span>
                                     <span class="truncate text-[13px] text-[#5b6f7c]">
-                                        {{ $c->raia ? 'Raia '.$c->raia.' · ' : '' }}{{ $c->peixe->nome }} · T{{ $c->tempo }}
+                                        {{ $c->raia ? 'Raia '.$c->raia.' · ' : '' }}{{ $c->peixe->nome }} · Etapa {{ $c->tempo }}
                                         @if ($c->cancelada_em) · <span class="font-semibold text-[#b4441f]">cancelada</span>@elseif ($c->historico->isNotEmpty()) · <span class="text-[#b45309]">corrigida por {{ $c->historico->first()->user?->name }}</span>@endif
                                     </span>
                                 </span>
@@ -627,7 +886,7 @@ new #[Title('Pesagem')] class extends Component {
                                 @if (! $c->cancelada_em)
                                     <button type="button" wire:click="abrirCorrecao({{ $c->id }})"
                                         class="flex size-10 items-center justify-center rounded-lg text-[#5b6f7c] hover:bg-[#f2fafb]"
-                                        aria-label="Corrigir pesagem de {{ $c->inscricao->pescador->user->name }}">
+                                        aria-label="Corrigir pesagem de {{ $c->inscricao->pescador->nome }}">
                                         <flux:icon.pencil-square class="size-5" />
                                     </button>
                                 @else
@@ -645,10 +904,55 @@ new #[Title('Pesagem')] class extends Component {
                 <section class="flex flex-col gap-3 rounded-2xl border border-[#dde8ec] bg-white p-5 sm:p-6">
                     <h2 class="text-lg font-bold">Ocorrências</h2>
                     <div class="flex flex-wrap gap-2.5">
-                        <flux:button wire:click="abrirOcorrencia('desistencia')">Desistência</flux:button>
-                        <flux:button wire:click="abrirOcorrencia('substituicao')">Substituir pescador</flux:button>
+                        <flux:button wire:click="abrirDesistencia">Desistência</flux:button>
                     </div>
-                    <p class="text-[13px] text-[#5b6f7c]">Desistiu: sai do ranking. Substituição: o novo pescador assume a raia e o peso já feito.</p>
+                    <p class="text-[13px] text-[#5b6f7c]">Quem desiste sai do ranking e o peso dele não conta mais. Marcou errado? Clique em "Desfazer".</p>
+
+                    @if ($this->desistentes->isNotEmpty())
+                        <ul class="flex flex-col border-t border-[#edf3f5]">
+                            @foreach ($this->desistentes as $d)
+                                @php
+                                    $marcou = $d->ocorrencias->firstWhere('acao', \App\Models\TorneioInscricaoOcorrencia::DESISTIU);
+                                    $desfeitas = $d->ocorrencias->where('acao', \App\Models\TorneioInscricaoOcorrencia::DESISTENCIA_DESFEITA);
+                                @endphp
+                                <li wire:key="desist-{{ $d->id }}" class="flex items-center gap-3 border-b border-[#edf3f5] py-2.5 last:border-0">
+                                    <x-pescador-avatar :url="$d->pescador->foto_url" :nome="$d->pescador->nome" size="36" :inativo="true" />
+                                    <span class="flex min-w-0 flex-1 flex-col">
+                                        <span class="truncate font-semibold">{{ $d->pescador->nome_exibicao }}{{ $d->equipe ? ' · '.$d->equipe->nome : '' }}</span>
+                                        <span class="text-[13px] text-[#5b6f7c]">
+                                            Desistiu às {{ $d->desistiu_em?->format('H:i') }} · marcado por {{ $marcou?->user?->name ?? '—' }}
+                                            @if ($desfeitas->isNotEmpty())
+                                                · já foi desfeita {{ $desfeitas->count() }}× antes
+                                            @endif
+                                        </span>
+                                    </span>
+                                    <flux:button size="sm" icon="arrow-uturn-left" wire:click="desfazerDesistencia({{ $d->id }})"
+                                        wire:confirm="Desfazer a desistência de {{ $d->pescador->nome }}? Ele volta ao ranking e as pesagens dele voltam a contar.">
+                                        Desfazer
+                                    </flux:button>
+                                </li>
+                            @endforeach
+                        </ul>
+                    @endif
+
+                    @if ($this->historicoOcorrencias->isNotEmpty())
+                        <div x-data="{ aberto: false }" class="text-[13px] text-[#4a5f6e]">
+                            <button type="button" x-on:click="aberto = ! aberto" x-bind:aria-expanded="aberto"
+                                class="font-semibold text-[#006b78] underline">
+                                <span x-text="aberto ? 'Esconder histórico de ocorrências' : 'Ver histórico de ocorrências'"></span>
+                            </button>
+                            <ul x-show="aberto" x-cloak class="mt-2 flex flex-col gap-1">
+                                @foreach ($this->historicoOcorrencias as $oc)
+                                    <li wire:key="oc-{{ $oc->id }}">
+                                        {{ $oc->created_at->format('H:i') }} ·
+                                        <strong>{{ $oc->user?->name ?? '—' }}</strong>
+                                        {{ $oc->acao === \App\Models\TorneioInscricaoOcorrencia::DESISTIU ? 'marcou a desistência de' : 'desfez a desistência de' }}
+                                        {{ $oc->inscricao->pescador->nome }}
+                                    </li>
+                                @endforeach
+                            </ul>
+                        </div>
+                    @endif
                 </section>
             </div>
         </div>
@@ -682,6 +986,27 @@ new #[Title('Pesagem')] class extends Component {
             </div>
         </flux:modal>
 
+        {{-- ===== Modal: ajustar horários da etapa (administrador) ===== --}}
+        <flux:modal name="ajustar-horarios" class="w-full max-w-md">
+            <form wire:submit="salvarAjuste" class="flex flex-col gap-4">
+                <h2 class="text-xl font-bold text-[#003457]">Ajustar horários da Etapa {{ $t->tempo_atual }}</h2>
+                <p class="text-sm text-[#4a5f6e]">
+                    Use para deixar o horário exato. Ex.: a pesca começou 08:20, mas clicaram 08:23.
+                    Se o término ficar depois de agora, a etapa volta a rodar até esse horário.
+                </p>
+                <div class="grid grid-cols-2 gap-3">
+                    <flux:input wire:model="ajusteInicio" type="time" label="Começou às" />
+                    <flux:input wire:model="ajusteTermino" type="time" label="Termina às" />
+                </div>
+                <flux:error name="ajusteInicio" />
+                <flux:error name="ajusteTermino" />
+                <div class="flex justify-end gap-2">
+                    <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
+                    <flux:button type="submit" variant="primary">Salvar horários</flux:button>
+                </div>
+            </form>
+        </flux:modal>
+
         {{-- ===== Modal: desistência ===== --}}
         <flux:modal name="desistencia" class="w-full max-w-md">
             <div class="flex flex-col gap-4">
@@ -690,36 +1015,12 @@ new #[Title('Pesagem')] class extends Component {
                 <flux:select wire:model="ocInscricaoId" label="Quem desistiu?">
                     <option value="">Escolha o pescador</option>
                     @foreach ($this->inscritosAtivos as $i)
-                        <option value="{{ $i->id }}">{{ $i->pescador->user->name }}{{ $i->equipe ? ' · '.$i->equipe->nome : '' }}</option>
+                        <option value="{{ $i->id }}">{{ $i->pescador->nome }}{{ $i->equipe ? ' · '.$i->equipe->nome : '' }}</option>
                     @endforeach
                 </flux:select>
                 <div class="flex justify-end gap-2">
                     <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
                     <flux:button variant="danger" wire:click="confirmarDesistencia">Confirmar desistência</flux:button>
-                </div>
-            </div>
-        </flux:modal>
-
-        {{-- ===== Modal: substituição ===== --}}
-        <flux:modal name="substituicao" class="w-full max-w-md">
-            <div class="flex flex-col gap-4">
-                <h2 class="text-xl font-bold text-[#003457]">Substituir pescador</h2>
-                <p class="text-sm text-[#4a5f6e]">Quem entra assume a raia, a equipe e o peso já feito.</p>
-                <flux:select wire:model="ocInscricaoId" label="Quem sai?">
-                    <option value="">Escolha o pescador</option>
-                    @foreach ($this->inscritosAtivos as $i)
-                        <option value="{{ $i->id }}">{{ $i->pescador->user->name }}{{ $i->equipe ? ' · '.$i->equipe->nome : '' }}</option>
-                    @endforeach
-                </flux:select>
-                <flux:select wire:model="ocNovoPescadorId" label="Quem entra?">
-                    <option value="">Escolha o pescador</option>
-                    @foreach ($this->pescadoresLivres as $p)
-                        <option value="{{ $p->id }}">{{ $p->user->name }}</option>
-                    @endforeach
-                </flux:select>
-                <div class="flex justify-end gap-2">
-                    <flux:modal.close><flux:button variant="ghost">Cancelar</flux:button></flux:modal.close>
-                    <flux:button variant="primary" wire:click="confirmarSubstituicao">Confirmar substituição</flux:button>
                 </div>
             </div>
         </flux:modal>

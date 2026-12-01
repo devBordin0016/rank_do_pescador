@@ -2,32 +2,37 @@
 
 namespace App\Models;
 
+use Database\Factories\PescadorFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Pescador. O login (nome, e-mail, senha, ativo) fica no User ligado a ele.
+ * Pescador. É só um cadastro, sem login: acompanha o torneio pela tela pública ao vivo.
  *
  * @property int $id
- * @property int $user_id
+ * @property string $nome
+ * @property bool $ativo inativo não pode ser inscrito em torneios
  * @property string|null $apelido
  * @property Carbon|null $data_nascimento
- * @property string $celular          só números (11987654321)
+ * @property string $celular só números (11987654321)
  * @property string|null $cidade
  * @property string|null $uf
  * @property string|null $foto
- * @property-read User $user
  * @property-read string $nome_exibicao
  * @property-read string $celular_formatado
  * @property-read int|null $idade
  * @property-read string|null $foto_url
  */
-#[Fillable(['user_id', 'apelido', 'data_nascimento', 'celular', 'cidade', 'uf', 'foto'])]
+#[Fillable(['nome', 'ativo', 'apelido', 'data_nascimento', 'celular', 'cidade', 'uf', 'foto'])]
 class Pescador extends Model
 {
+    /** @use HasFactory<PescadorFactory> */
+    use HasFactory;
+
     protected $table = 'pescadores';
 
     /** Siglas dos estados para o campo UF */
@@ -40,12 +45,18 @@ class Pescador extends Model
     {
         return [
             'data_nascimento' => 'date',
+            'ativo' => 'boolean',
         ];
     }
 
-    public function user(): BelongsTo
+    /**
+     * Uso: Pescador::ativos()->orderBy('nome')->get()
+     *
+     * @param  Builder<Pescador>  $query
+     */
+    public function scopeAtivos(Builder $query): void
     {
-        return $this->belongsTo(User::class);
+        $query->where('pescadores.ativo', true);
     }
 
     /**
@@ -53,7 +64,7 @@ class Pescador extends Model
      */
     public function getNomeExibicaoAttribute(): string
     {
-        return $this->apelido ?: $this->user->name;
+        return $this->apelido ?: $this->nome;
     }
 
     /**

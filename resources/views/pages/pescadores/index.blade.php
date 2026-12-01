@@ -1,11 +1,10 @@
 <?php
 
-use App\Enums\Perfil;
 use App\Models\Pescador;
-use App\Models\User;
 use App\Support\FotoQuadrada;
 use Flux\Flux;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
@@ -32,9 +31,6 @@ new #[Title('Pescadores')] class extends Component {
     public string $cidade = '';
     public string $uf = 'SP';
     public string $celular = '';
-    public string $email = '';
-    public string $senha = '';
-    public string $senha_confirmation = '';
     public bool $ativo = true;
     public $foto = null;
     public ?string $fotoAtualUrl = null;
@@ -66,12 +62,9 @@ new #[Title('Pescadores')] class extends Component {
         $numeros = Pescador::limparCelular($busca);
 
         return Pescador::query()
-            ->select('pescadores.*')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with('user')
             ->when($busca !== '', function ($q) use ($busca, $numeros) {
                 $q->where(function ($q) use ($busca, $numeros) {
-                    $q->where('users.name', 'like', "%{$busca}%")
+                    $q->where('pescadores.nome', 'like', "%{$busca}%")
                       ->orWhere('pescadores.apelido', 'like', "%{$busca}%")
                       ->orWhere('pescadores.cidade', 'like', "%{$busca}%");
 
@@ -80,10 +73,10 @@ new #[Title('Pescadores')] class extends Component {
                     }
                 });
             })
-            ->when($this->filtroSituacao === 'ativos', fn ($q) => $q->where('users.ativo', true))
-            ->when($this->filtroSituacao === 'inativos', fn ($q) => $q->where('users.ativo', false))
-            ->orderByDesc('users.ativo')
-            ->orderBy('users.name')
+            ->when($this->filtroSituacao === 'ativos', fn ($q) => $q->where('pescadores.ativo', true))
+            ->when($this->filtroSituacao === 'inativos', fn ($q) => $q->where('pescadores.ativo', false))
+            ->orderByDesc('pescadores.ativo')
+            ->orderBy('pescadores.nome')
             ->paginate(15);
     }
 
@@ -99,17 +92,16 @@ new #[Title('Pescadores')] class extends Component {
         $this->autorizar();
         $this->resetForm();
 
-        $p = Pescador::with('user')->findOrFail($id);
+        $p = Pescador::findOrFail($id);
 
         $this->editandoId = $p->id;
-        $this->nome = $p->user->name;
+        $this->nome = $p->nome;
         $this->apelido = (string) $p->apelido;
         $this->data_nascimento = $p->data_nascimento?->format('Y-m-d') ?? '';
         $this->cidade = (string) $p->cidade;
         $this->uf = $p->uf ?: 'SP';
         $this->celular = $p->celular_formatado;
-        $this->email = (string) $p->user->email;
-        $this->ativo = $p->user->ativo;
+        $this->ativo = $p->ativo;
         $this->fotoAtualUrl = $p->foto_url;
 
         Flux::modal('pescador-form')->show();
@@ -122,11 +114,6 @@ new #[Title('Pescadores')] class extends Component {
         $this->resetValidation('foto');
     }
 
-    private function userIdEditando(): ?int
-    {
-        return $this->editandoId ? Pescador::whereKey($this->editandoId)->value('user_id') : null;
-    }
-
     private function regras(): array
     {
         return [
@@ -136,8 +123,6 @@ new #[Title('Pescadores')] class extends Component {
             'cidade' => ['nullable', 'string', 'max:80'],
             'uf' => ['nullable', Rule::in(Pescador::UFS)],
             'celular' => ['required', 'digits_between:10,11', Rule::unique('pescadores', 'celular')->ignore($this->editandoId)],
-            'email' => ['nullable', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->userIdEditando())],
-            'senha' => [$this->editandoId ? 'nullable' : 'required', 'string', 'min:6', 'confirmed'],
             'ativo' => ['boolean'],
             'foto' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ];
@@ -152,14 +137,9 @@ new #[Title('Pescadores')] class extends Component {
             'data_nascimento.before' => 'A data de nascimento precisa ser antes de hoje.',
             'data_nascimento.after' => 'Data de nascimento inválida.',
             'uf.in' => 'Escolha uma UF válida.',
-            'celular.required' => 'Informe o celular. Ele é o login do pescador.',
+            'celular.required' => 'Informe o celular (WhatsApp) do pescador.',
             'celular.digits_between' => 'Celular inválido. Use DDD + número, ex.: (11) 98765-4321.',
             'celular.unique' => 'Já existe um pescador com esse celular.',
-            'email.email' => 'E-mail inválido.',
-            'email.unique' => 'Esse e-mail já é usado por outro usuário.',
-            'senha.required' => 'Defina uma senha para o pescador.',
-            'senha.min' => 'A senha precisa ter pelo menos 6 caracteres.',
-            'senha.confirmed' => 'As senhas não conferem.',
             'foto.image' => 'O arquivo precisa ser uma imagem.',
             'foto.mimes' => 'Use uma imagem JPG, PNG ou WEBP.',
             'foto.max' => 'A imagem pode ter no máximo 5 MB.',
@@ -175,7 +155,6 @@ new #[Title('Pescadores')] class extends Component {
         $this->nome = trim(preg_replace('/\s+/', ' ', $this->nome));
         $this->apelido = trim(preg_replace('/\s+/', ' ', $this->apelido));
         $this->cidade = trim(preg_replace('/\s+/', ' ', $this->cidade));
-        $this->email = mb_strtolower(trim($this->email));
         $celularDigitado = $this->celular;
         $this->celular = Pescador::limparCelular($this->celular);
 
@@ -187,48 +166,44 @@ new #[Title('Pescadores')] class extends Component {
         }
 
         $celular = Pescador::limparCelular($this->celular);
-        $pescador = $this->editandoId ? Pescador::with('user')->findOrFail($this->editandoId) : new Pescador();
+        $pescador = $this->editandoId ? Pescador::findOrFail($this->editandoId) : new Pescador();
         $fotoAntiga = $pescador->foto;
-        $fotoNova = null;
 
+        $pescador->nome = $this->nome;
+        $pescador->ativo = $this->ativo;
+        $pescador->apelido = $this->apelido ?: null;
+        $pescador->data_nascimento = $this->data_nascimento;
+        $pescador->celular = $celular;
+        $pescador->cidade = $this->cidade ?: null;
+        $pescador->uf = $this->uf ?: null;
+
+        $fotoNova = null;
         if ($this->foto) {
             try {
                 $fotoNova = FotoQuadrada::salvar($this->foto, 'pescadores');
+                $pescador->foto = $fotoNova;
             } catch (\Throwable $e) {
                 report($e);
                 $this->addError('foto', 'Não foi possível processar essa imagem. Tente outra.');
                 return;
             }
+        } elseif ($this->removerFoto) {
+            $pescador->foto = null;
         }
 
-        DB::transaction(function () use ($pescador, $celular, $fotoNova) {
-            // 1) Login do pescador (tabela users)
-            $user = $pescador->user ?? new User();
-            $user->name = $this->nome;
-            $user->email = $this->email ?: null;
-            $user->perfil = Perfil::Pescador;
-            $user->ativo = $this->ativo;
-            if (filled($this->senha)) {
-                $user->password = $this->senha; // o Model criptografa
-            }
-            $user->save();
-
-            // 2) Dados do pescador (tabela pescadores)
-            $pescador->user_id = $user->id;
-            $pescador->apelido = $this->apelido ?: null;
-            $pescador->data_nascimento = $this->data_nascimento;
-            $pescador->celular = $celular;
-            $pescador->cidade = $this->cidade ?: null;
-            $pescador->uf = $this->uf ?: null;
-
-            if ($fotoNova) {
-                $pescador->foto = $fotoNova;
-            } elseif ($this->removerFoto) {
-                $pescador->foto = null;
-            }
-
+        // Se a gravação falhar, a foto nova não pode ficar sobrando na pasta
+        try {
             $pescador->save();
-        });
+        } catch (UniqueConstraintViolationException $e) {
+            FotoQuadrada::apagar($fotoNova);
+            $this->addError('celular', 'Já existe um pescador com esse celular.');
+            return;
+        } catch (QueryException $e) {
+            FotoQuadrada::apagar($fotoNova);
+            report($e);
+            Flux::toast(variant: 'danger', text: 'Não foi possível salvar agora. Tente de novo.');
+            return;
+        }
 
         if ($fotoAntiga && $fotoAntiga !== $pescador->foto) {
             FotoQuadrada::apagar($fotoAntiga);
@@ -243,12 +218,12 @@ new #[Title('Pescadores')] class extends Component {
     {
         $this->autorizar();
 
-        $p = Pescador::with('user')->findOrFail($id);
-        $p->user->update(['ativo' => ! $p->user->ativo]);
+        $p = Pescador::findOrFail($id);
+        $p->update(['ativo' => ! $p->ativo]);
 
         Flux::toast(
             variant: 'success',
-            text: $p->user->ativo ? "{$p->user->name} foi ativado." : "{$p->user->name} foi inativado.",
+            text: $p->ativo ? "{$p->nome} foi ativado." : "{$p->nome} foi inativado.",
         );
     }
 
@@ -256,7 +231,7 @@ new #[Title('Pescadores')] class extends Component {
     {
         $this->reset([
             'editandoId', 'nome', 'apelido', 'data_nascimento', 'cidade', 'uf', 'celular',
-            'email', 'senha', 'senha_confirmation', 'ativo', 'foto', 'fotoAtualUrl', 'removerFoto',
+            'ativo', 'foto', 'fotoAtualUrl', 'removerFoto',
         ]);
         $this->resetValidation();
     }
@@ -267,7 +242,7 @@ new #[Title('Pescadores')] class extends Component {
     <div class="flex flex-wrap items-end justify-between gap-4">
         <div class="flex flex-col gap-1">
             <h1 class="text-[30px] font-bold leading-tight text-[#003457]">Pescadores</h1>
-            <p class="text-[15px] text-[#4a5f6e]">Quem pode ser inscrito nos torneios e acompanhar o ranking pelo celular</p>
+            <p class="text-[15px] text-[#4a5f6e]">Quem pode ser inscrito nos torneios</p>
         </div>
 
         <flux:button variant="primary" icon="plus" wire:click="novo">Novo pescador</flux:button>
@@ -313,13 +288,13 @@ new #[Title('Pescadores')] class extends Component {
                 </thead>
                 <tbody>
                     @foreach ($this->pescadores as $p)
-                        @php $ativo = $p->user->ativo; @endphp
+                        @php $ativo = $p->ativo; @endphp
                         <tr wire:key="pescador-{{ $p->id }}" class="border-b border-[#eef3f5] last:border-0 {{ $ativo ? '' : 'text-[#5b6f7c]' }}">
                             <td class="py-2.5 pe-4">
                                 <span class="flex items-center gap-3">
-                                    <x-pescador-avatar :url="$p->foto_url" :nome="$p->user->name" :inativo="! $ativo" size="48" />
+                                    <x-pescador-avatar :url="$p->foto_url" :nome="$p->nome" :inativo="! $ativo" size="48" />
                                     <span class="flex flex-col leading-tight">
-                                        <span class="font-semibold {{ $ativo ? 'text-[#0f2a3d]' : '' }}">{{ $p->user->name }}</span>
+                                        <span class="font-semibold {{ $ativo ? 'text-[#0f2a3d]' : '' }}">{{ $p->nome }}</span>
                                         @if ($p->apelido)
                                             <span class="text-[13px] font-semibold {{ $ativo ? 'text-[#006b78]' : 'text-[#8aa3b0]' }}">“{{ $p->apelido }}”</span>
                                         @else
@@ -346,17 +321,17 @@ new #[Title('Pescadores')] class extends Component {
                                 <span class="flex justify-end gap-1">
                                     <flux:button size="sm" variant="ghost" icon="pencil-square"
                                         wire:click="editar({{ $p->id }})"
-                                        aria-label="Editar {{ $p->user->name }}" />
+                                        aria-label="Editar {{ $p->nome }}" />
 
                                     @if ($ativo)
                                         <flux:button size="sm" variant="ghost" icon="no-symbol" class="text-red-600!"
                                             wire:click="alternarAtivo({{ $p->id }})"
-                                            wire:confirm="Inativar {{ $p->user->name }}? Ele não vai mais conseguir entrar nem ser inscrito em torneios."
-                                            aria-label="Inativar {{ $p->user->name }}" />
+                                            wire:confirm="Inativar {{ $p->nome }}? Ele não vai mais poder ser inscrito em torneios."
+                                            aria-label="Inativar {{ $p->nome }}" />
                                     @else
                                         <flux:button size="sm" variant="ghost" icon="arrow-path" class="text-[#006b78]!"
                                             wire:click="alternarAtivo({{ $p->id }})"
-                                            aria-label="Ativar {{ $p->user->name }}" />
+                                            aria-label="Ativar {{ $p->nome }}" />
                                     @endif
                                 </span>
                             </td>
@@ -374,7 +349,7 @@ new #[Title('Pescadores')] class extends Component {
         <form wire:submit="salvar" class="flex flex-col gap-5">
             <div class="flex flex-col gap-1">
                 <h2 class="text-xl font-bold text-[#003457]">{{ $editandoId ? 'Editar pescador' : 'Novo pescador' }}</h2>
-                <p class="text-sm text-[#5b6f7c]">Dados do pescador e acesso ao ranking pelo celular</p>
+                <p class="text-sm text-[#5b6f7c]">Dados do pescador para inscrição nos torneios</p>
             </div>
 
             {{-- Foto --}}
@@ -439,27 +414,11 @@ new #[Title('Pescadores')] class extends Component {
                         @endforeach
                     </flux:select>
                 </div>
+
+                <flux:input wire:model="celular" type="tel" mask="(99) 99999-9999" label="Celular (WhatsApp)" placeholder="(11) 90000-0000" />
             </div>
 
-            {{-- Acesso pelo celular --}}
-            <fieldset class="flex flex-col gap-4 rounded-2xl border border-[#dde8ec] bg-[#f8fbfc] p-4 sm:p-5">
-                <legend class="px-1.5 text-sm font-bold text-[#003457]">Acesso ao ranking pelo celular</legend>
-
-                <div class="grid gap-4 sm:grid-cols-2">
-                    <flux:input wire:model="celular" type="tel" mask="(99) 99999-9999" label="Celular (WhatsApp)" placeholder="(11) 90000-0000" />
-                    <flux:input wire:model="email" type="email" label="E-mail (opcional)" placeholder="pescador@email.com" />
-                    <flux:input wire:model="senha" type="password" label="Senha" placeholder="Mínimo 6 caracteres" viewable />
-                    <flux:input wire:model="senha_confirmation" type="password" label="Confirmar senha" placeholder="Repita a senha" viewable />
-                </div>
-
-                <p class="flex items-start gap-2 text-[13px] text-[#4a5f6e]">
-                    <flux:icon.information-circle class="mt-px size-4 shrink-0 text-[#008291]" />
-                    O pescador entra com o celular (ou e-mail) e a senha, e vê só o ranking do torneio em que estiver inscrito.
-                    @if ($editandoId) Deixe a senha em branco para manter a atual. @endif
-                </p>
-            </fieldset>
-
-            <flux:switch wire:model="ativo" label="Pescador ativo" description="Inativo não entra no sistema e não pode ser inscrito em torneios" />
+            <flux:switch wire:model="ativo" label="Pescador ativo" description="Inativo não pode ser inscrito em torneios" />
 
             <div class="flex justify-end gap-2">
                 <flux:modal.close>

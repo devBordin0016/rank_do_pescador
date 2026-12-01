@@ -19,6 +19,10 @@ return Application::configure(basePath: dirname(__DIR__))
             EnsureUserIsActive::class,
         ]);
 
+        // O túnel do Cloudflare (cloudflared) roda no próprio notebook e repassa
+        // o acesso externo em https: confiar só nele para gerar links https e o IP real
+        $middleware->trustProxies(at: ['127.0.0.1', '::1']);
+
         // Permite usar ->middleware('perfil:admin') nas rotas
         $middleware->alias([
             'perfil' => EnsureUserHasPerfil::class,

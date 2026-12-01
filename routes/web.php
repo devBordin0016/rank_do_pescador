@@ -5,24 +5,18 @@ use Illuminate\Support\Facades\Route;
 // A raiz do site manda direto para o login
 Route::redirect('/', '/login')->name('home');
 
+// Ranking ao vivo para o público (sem login), pelo link gerado ao iniciar o torneio
+Route::livewire('ao-vivo/{codigo}', 'pages::ao-vivo.index')->name('ao-vivo');
+
 Route::middleware('auth')->group(function () {
 
-    // Depois do login todo mundo cai aqui: o pescador vai para o ranking dele
-    Route::get('dashboard', function () {
-        return auth()->user()->isPescador()
-            ? redirect()->route('meu-ranking')
-            : view('dashboard');
-    })->name('dashboard');
-
-    // ---- Pescador: só o ranking pelo celular ----
-    Route::livewire('meu-ranking', 'pages::meu-ranking')
-        ->middleware('perfil:pescador')
-        ->name('meu-ranking');
+    // Depois do login todo mundo cai aqui (pescador não tem login)
+    Route::view('dashboard', 'dashboard')->name('dashboard');
 
     // ---- Administrador e Operador ----
     Route::middleware('perfil:admin,operador')->group(function () {
         Route::livewire('pesagem', 'pages::pesagem.index')->name('pesagem.index');
-        Route::view('tela-tv', 'em-construcao', ['titulo' => 'Tela da TV'])->name('tv.index');
+        Route::livewire('tela-tv', 'pages::tv.index')->name('tv.index');
     });
 
     // ---- Somente Administrador ----
@@ -38,9 +32,8 @@ Route::middleware('auth')->group(function () {
         Route::livewire('torneios/{torneio}/configurar/{etapa?}', 'pages::torneios.configurar')->name('torneios.configurar');
 
         // Relatórios
-        Route::view('relatorios/ranking', 'em-construcao', ['titulo' => 'Ranking'])->name('relatorios.ranking');
-        Route::view('relatorios/capturas', 'em-construcao', ['titulo' => 'Capturas por período'])->name('relatorios.capturas');
-        Route::view('relatorios/campeonatos', 'em-construcao', ['titulo' => 'Campeonatos'])->name('relatorios.campeonatos');
+        Route::livewire('relatorios/campeonatos', 'pages::relatorios.campeonatos')->name('relatorios.campeonatos');
+        Route::livewire('relatorios/campeonatos/{torneio}', 'pages::relatorios.campeonato')->name('relatorios.campeonato');
     });
 });
 

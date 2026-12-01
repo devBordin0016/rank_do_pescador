@@ -2,7 +2,7 @@
     <div class="flex flex-col items-center gap-1.5 text-center">
         <p class="text-[13px] font-semibold uppercase tracking-[0.12em] text-[#006b78]">Torneio de Pesca</p>
         <h1 class="text-[28px] font-bold leading-tight text-[#003457]">Entrar na sua conta</h1>
-        <p class="text-[15px] text-[#4a5f6e]">Digite seu e-mail ou celular e a senha para entrar</p>
+        <p class="text-[15px] text-[#4a5f6e]">Digite seu e-mail e a senha para entrar</p>
     </div>
 
     <!-- Mensagens de status (ex.: senha redefinida) -->
@@ -15,37 +15,29 @@
     >
         @csrf
 
-        <!-- E-mail ou celular (o campo continua se chamando "email" para o Laravel) -->
+        <!-- E-mail -->
         <flux:input
             name="email"
-            label="E-mail ou celular"
+            label="E-mail"
             :value="old('email')"
-            type="text"
+            type="email"
             required
             autofocus
             autocomplete="username"
             autocapitalize="none"
-            placeholder="seu@email.com ou (11) 90000-0000"
+            placeholder="seu@email.com"
         />
 
         <!-- Senha -->
-        <div class="relative">
-            <flux:input
-                name="password"
-                label="Senha"
-                type="password"
-                required
-                autocomplete="current-password"
-                placeholder="••••••••"
-                viewable
-            />
-
-            @if (Route::has('password.request'))
-                <flux:link class="absolute top-0 end-0 text-sm" :href="route('password.request')" wire:navigate>
-                    Esqueceu a senha?
-                </flux:link>
-            @endif
-        </div>
+        <flux:input
+            name="password"
+            label="Senha"
+            type="password"
+            required
+            autocomplete="current-password"
+            placeholder="••••••••"
+            viewable
+        />
 
         <!-- Lembrar-me -->
         <flux:checkbox name="remember" label="Lembrar-me" :checked="old('remember')" />

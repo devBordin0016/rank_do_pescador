@@ -1,0 +1,325 @@
+/*
+ * Tela do ranking ao vivo (link público e, depois, a TV).
+ * Placar escuro com as cores do Pesqueiro: barras horizontais proporcionais ao valor.
+ * Classes com prefixo "rk-" para não se misturar com o resto do sistema.
+ */
+.ranking-fundo {
+    --rk-fundo: #04182a;
+    --rk-fundo-2: #082440;
+    --rk-linha: #0c2f4f;
+    --rk-borda: #123c60;
+    --rk-texto: #eaf3f6;
+    --rk-suave: #8fb0c2;
+    --rk-teal: #008291;
+    --rk-teal-claro: #23b8c6;
+    --rk-ouro: #f2c14e;
+    --rk-prata: #c9d3dc;
+    --rk-bronze: #d08b56;
+    --rk-sobe: #3ddc97;
+    --rk-desce: #ff7a7a;
+    --rk-placar: 'Barlow Condensed', 'Arial Narrow', system-ui, sans-serif;
+
+    color-scheme: dark;
+    color: var(--rk-texto);
+    font-size: 15px;
+    line-height: 1.45;
+    background:
+        radial-gradient(120% 60% at 50% -10%, rgba(0, 130, 145, .35), transparent 60%) no-repeat,
+        var(--rk-fundo);
+}
+
+.rk-envoltorio {
+    max-width: 760px;
+    margin: 0 auto;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 16px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+/* Cabeçalho */
+.rk-cabecalho { display: flex; align-items: center; gap: 12px; }
+.rk-logo { width: 56px; height: 56px; flex: none; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 3px rgba(35, 184, 198, .3); }
+.rk-local { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--rk-teal-claro); font-weight: 600; }
+.rk-titulo {
+    margin: 0; font-family: var(--rk-placar); font-weight: 700; font-size: clamp(26px, 6vw, 38px);
+    line-height: 1.02; text-transform: uppercase; letter-spacing: .01em; text-wrap: balance;
+}
+
+/* Faixa de status */
+.rk-status {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+    background: linear-gradient(90deg, rgba(0, 130, 145, .28), rgba(0, 130, 145, .08));
+    border: 1px solid rgba(35, 184, 198, .35); border-radius: 14px; padding: 12px 14px;
+}
+.rk-pilula { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
+.rk-ponto { width: 10px; height: 10px; border-radius: 50%; background: #ff4d4d; animation: rk-pulsar 1.6s infinite; }
+.rk-ponto-final { background: var(--rk-ouro); animation: none; }
+.rk-ponto-pausa { background: var(--rk-suave); animation: none; }
+@keyframes rk-pulsar {
+    0% { box-shadow: 0 0 0 0 rgba(255, 77, 77, .6); }
+    70% { box-shadow: 0 0 0 9px rgba(255, 77, 77, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0); }
+}
+.rk-etapa-info { color: var(--rk-suave); font-size: 13.5px; }
+.rk-relogio { font-family: var(--rk-placar); font-weight: 700; font-size: 28px; line-height: 1; font-variant-numeric: tabular-nums; text-align: right; }
+.rk-relogio small {
+    display: block; margin-bottom: 2px; font-family: inherit; font-size: 11px; font-weight: 600;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--rk-suave);
+}
+
+/* Destaque do maior peixe (A7) */
+.rk-destaque {
+    position: relative; overflow: hidden;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px;
+    background: linear-gradient(135deg, #0d3556, #082440);
+    border: 1px solid rgba(242, 193, 78, .45); border-radius: 16px; padding: 14px;
+}
+.rk-destaque::after {
+    content: ''; position: absolute; inset: -40% -10% auto auto; width: 180px; height: 180px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(242, 193, 78, .18), transparent 70%); pointer-events: none;
+}
+.rk-peixe-icone { width: 54px; height: 54px; border-radius: 14px; background: rgba(242, 193, 78, .14); display: grid; place-items: center; overflow: hidden; }
+.rk-peixe-icone svg { width: 34px; height: 34px; }
+.rk-peixe-icone img { width: 100%; height: 100%; object-fit: cover; }
+.rk-rotulo { font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--rk-ouro); font-weight: 700; }
+.rk-quem { font-weight: 700; font-size: 16px; }
+.rk-detalhe { color: var(--rk-suave); font-size: 13px; }
+.rk-peso-grande { font-family: var(--rk-placar); font-weight: 700; font-size: 34px; line-height: 1; color: var(--rk-ouro); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.rk-peso-grande span { font-size: 16px; color: var(--rk-suave); }
+
+/* Campeões (torneio encerrado) */
+.rk-campeoes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.rk-degrau {
+    background: var(--rk-linha); border: 1px solid var(--rk-borda); border-radius: 14px;
+    padding: 12px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0;
+}
+.rk-degrau-1 { border-color: var(--rk-ouro); background: linear-gradient(180deg, rgba(242, 193, 78, .18), var(--rk-linha)); padding-block: 18px 14px; }
+.rk-degrau-2 { border-color: rgba(201, 211, 220, .6); }
+.rk-degrau-3 { border-color: rgba(208, 139, 86, .6); }
+.rk-degrau .rk-medalha { width: 34px; height: 34px; font-size: 17px; }
+.rk-degrau-nome { font-weight: 700; font-size: 14px; line-height: 1.2; overflow-wrap: anywhere; }
+.rk-degrau-valor { font-family: var(--rk-placar); font-weight: 700; font-size: 22px; font-variant-numeric: tabular-nums; }
+.rk-degrau-1 .rk-degrau-valor { color: var(--rk-ouro); font-size: 26px; }
+.rk-degrau-sub { font-size: 11.5px; color: var(--rk-suave); line-height: 1.3; overflow-wrap: anywhere; }
+
+/* Abas */
+.rk-abas {
+    position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+    background: rgba(4, 24, 42, .92); backdrop-filter: blur(8px);
+    border: 1px solid var(--rk-borda); border-radius: 14px; padding: 4px;
+}
+.rk-aba {
+    font: inherit; font-weight: 600; font-size: 14px; color: var(--rk-suave); background: transparent;
+    border: 0; border-radius: 10px; padding: 10px 6px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+}
+.rk-aba small { font-size: 11px; font-weight: 500; opacity: .8; }
+.rk-aba[aria-selected='true'] { background: var(--rk-teal); color: #fff; }
+
+.rk-filtros { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.rk-filtros-rotulo { font-size: 12px; color: var(--rk-suave); letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+.rk-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rk-chip {
+    font: inherit; font-weight: 600; font-size: 13px; color: var(--rk-suave); background: var(--rk-linha);
+    border: 1px solid var(--rk-borda); border-radius: 999px; padding: 5px 12px; cursor: pointer;
+}
+.rk-chip[aria-pressed='true'] { color: var(--rk-texto); border-color: var(--rk-teal-claro); background: rgba(0, 130, 145, .25); }
+.rk-chip:disabled { opacity: .35; cursor: default; }
+.rk-aba:focus-visible, .rk-chip:focus-visible { outline: 2px solid var(--rk-teal-claro); outline-offset: 2px; }
+
+.rk-aviso { font-size: 12.5px; color: var(--rk-suave); background: var(--rk-linha); border-radius: 10px; padding: 8px 12px; }
+.rk-aviso b { color: var(--rk-ouro); }
+.rk-vazio { text-align: center; color: var(--rk-suave); background: var(--rk-linha); border-radius: 14px; padding: 28px 16px; }
+
+/* Lista de barras */
+.rk-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rk-item {
+    display: grid; grid-template-columns: 40px 42px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+    background: var(--rk-linha); border: 1px solid transparent; border-radius: 14px; padding: 10px 12px 10px 8px;
+}
+.rk-top-1, .rk-premio { border-color: rgba(242, 193, 78, .55); }
+.rk-top-1 { background: linear-gradient(90deg, rgba(242, 193, 78, .12), var(--rk-linha) 45%); }
+.rk-top-2 { border-color: rgba(201, 211, 220, .35); }
+.rk-top-3 { border-color: rgba(208, 139, 86, .4); }
+.rk-posicao { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.rk-medalha {
+    width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+    font-family: var(--rk-placar); font-weight: 700; font-size: 16px; color: var(--rk-texto);
+    background: var(--rk-fundo-2); border: 1px solid var(--rk-borda); font-variant-numeric: tabular-nums;
+}
+.rk-medalha-1 { background: var(--rk-ouro); color: #3a2a00; border: 0; }
+.rk-medalha-2 { background: var(--rk-prata); color: #24323d; border: 0; }
+.rk-medalha-3 { background: var(--rk-bronze); color: #3b1f08; border: 0; }
+.rk-seta { font-weight: 700; font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; }
+.rk-sobe { color: var(--rk-sobe); }
+.rk-desce { color: var(--rk-desce); }
+.rk-igual { color: var(--rk-suave); }
+.rk-avatar {
+    width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; overflow: hidden;
+    font-weight: 700; font-size: 15px; color: #fff; letter-spacing: .02em;
+    background: linear-gradient(135deg, var(--rk-teal), #003457); border: 2px solid rgba(255, 255, 255, .12);
+}
+.rk-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.rk-miolo { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.rk-nome-linha { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.rk-nome { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rk-selo { flex: none; font-weight: 700; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; padding: 2px 6px; border-radius: 6px; }
+.rk-selo-ouro { background: rgba(242, 193, 78, .18); color: var(--rk-ouro); }
+.rk-selo-cinza { background: rgba(143, 176, 194, .14); color: var(--rk-suave); }
+.rk-sub { font-size: 12.5px; color: var(--rk-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rk-trilho { height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+.rk-barra {
+    height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--rk-teal), var(--rk-teal-claro));
+    transition: width .6s ease-out;
+}
+.rk-top-1 .rk-barra, .rk-premio .rk-barra { background: linear-gradient(90deg, #c9952a, var(--rk-ouro)); }
+.rk-valor { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.rk-num { font-family: var(--rk-placar); font-weight: 700; font-size: 24px; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rk-num span { font-size: 13px; color: var(--rk-suave); font-weight: 600; }
+.rk-dif { font-size: 11.5px; color: var(--rk-suave); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.rk-rodape { text-align: center; font-size: 12.5px; color: var(--rk-suave); display: flex; flex-direction: column; gap: 2px; }
+
+/*
+ * Selo dos parceiros: pequeno, num canto, uma logo por vez (troca com esmaecer).
+ * Cartão branco porque muitas logos têm partes pretas e sumiriam no fundo escuro.
+ */
+.rk-selo-parceiros { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: none; }
+.rk-selo-parceiros-rotulo { font-size: 9px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--rk-suave); line-height: 1; }
+.rk-selo-parceiros-logo { position: relative; width: 96px; height: 42px; background: #fff; border-radius: 9px; overflow: hidden; }
+.rk-selo-parceiros-logo img {
+    position: absolute; inset: 4px 8px; width: calc(100% - 16px); height: calc(100% - 8px);
+    object-fit: contain; transition: opacity .6s ease;
+}
+.rk-selo-parceiros-tv { flex-direction: row; gap: 12px; }
+.rk-selo-parceiros-tv .rk-selo-parceiros-rotulo { font-size: 14px; }
+.rk-selo-parceiros-tv .rk-selo-parceiros-logo { width: 150px; height: 52px; border-radius: 12px; }
+
+.rk-desativado { min-height: 70vh; display: grid; place-items: center; text-align: center; gap: 8px; }
+
+@media (max-width: 420px) {
+    .rk-selo-parceiros-logo { width: 84px; height: 38px; }
+    .rk-item { grid-template-columns: 34px 36px minmax(0, 1fr) auto; gap: 8px; padding: 9px 10px 9px 6px; }
+    .rk-avatar { width: 36px; height: 36px; font-size: 13px; }
+    .rk-medalha { width: 28px; height: 28px; font-size: 14px; }
+    .rk-num { font-size: 21px; }
+    .rk-destaque { grid-template-columns: auto minmax(0, 1fr); }
+    .rk-peso-grande { grid-column: 1 / -1; text-align: left; }
+    .rk-campeoes { gap: 6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rk-barra, .rk-ponto { animation: none; transition: none; }
+}
+
+/*
+ * ---------------- Tela da TV ----------------
+ * Palco fixo de 1920×1080 que encolhe/aumenta para caber em qualquer TV, sem rolagem.
+ */
+.tv-tela { position: fixed; inset: 0; overflow: hidden; display: grid; place-items: center; }
+.tv-palco {
+    width: 1920px; height: 1080px; flex: none; transform-origin: center;
+    display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 22px; padding: 30px 40px 26px;
+}
+/* Linhas fixas: o alerta escondido não pode empurrar o ranking para a linha dele */
+.tv-topo { grid-row: 1; }
+.tv-alerta-linha { grid-row: 2; }
+.tv-corpo { grid-row: 3; }
+.tv-faixa { grid-row: 4; }
+/* Três partes: marca à esquerda, parceiros exatamente no centro, relógio à direita */
+.tv-topo { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 26px; }
+.tv-topo-marca { display: flex; align-items: center; gap: 26px; min-width: 0; }
+.tv-topo-marca .tv-logo { flex: none; }
+.tv-topo .tv-relogio-bloco { grid-column: 3; justify-self: end; }
+
+/* Selo dos parceiros no topo, ao lado do relógio: "PARCEIROS" em cima e a logo embaixo */
+.tv-topo .rk-selo-parceiros-tv { flex-direction: column; gap: 6px; }
+.tv-topo .rk-selo-parceiros-tv .rk-selo-parceiros-logo { width: 190px; height: 70px; border-radius: 14px; }
+.tv-logo { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 4px rgba(35, 184, 198, .3); }
+.tv-local { font-size: 22px; letter-spacing: .14em; text-transform: uppercase; color: var(--rk-teal-claro); font-weight: 700; }
+.tv-titulo { margin: 0; font-family: var(--rk-placar); font-weight: 700; font-size: 64px; line-height: 1; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-relogio-bloco {
+    display: flex; align-items: center; gap: 24px; min-height: 110px;
+    background: linear-gradient(90deg, rgba(0, 130, 145, .3), rgba(0, 130, 145, .1));
+    border: 2px solid rgba(35, 184, 198, .4); border-radius: 22px; padding: 14px 26px;
+}
+.tv-relogio-bloco .rk-pilula { font-size: 26px; gap: 12px; }
+.tv-relogio-bloco .rk-ponto { width: 18px; height: 18px; }
+.tv-etapa { font-size: 22px; color: var(--rk-suave); margin-top: 4px; }
+.tv-relogio { font-family: var(--rk-placar); font-weight: 700; font-size: 92px; line-height: .9; font-variant-numeric: tabular-nums; }
+.tv-relogio small { display: block; font-family: inherit; font-size: 16px; letter-spacing: .1em; text-transform: uppercase; color: var(--rk-suave); font-weight: 600; }
+.tv-acabando { color: #ff9f1c; }
+
+.tv-alerta {
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    border-radius: 20px; padding: 18px 28px; font-size: 38px; font-weight: 700;
+    background: linear-gradient(90deg, #b85c00, #ff9f1c); color: #1d0e00; box-shadow: 0 10px 40px rgba(255, 159, 28, .35);
+}
+.tv-alerta-fim { background: linear-gradient(90deg, #8a1c1c, #e04848); color: #fff; }
+.tv-alerta small { display: block; font-size: 20px; font-weight: 600; opacity: .85; }
+.tv-alerta button { font: inherit; font-size: 26px; border: 0; border-radius: 14px; padding: 14px 34px; background: rgba(0, 0, 0, .25); color: inherit; cursor: pointer; }
+
+.tv-corpo { display: grid; grid-template-columns: minmax(0, 1fr) 560px; gap: 28px; min-height: 0; }
+.tv-cartao { background: rgba(8, 36, 64, .65); border: 1px solid var(--rk-borda); border-radius: 22px; padding: 20px 22px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.tv-cartao-titulo { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.tv-cartao-titulo h2 { margin: 0; font-family: var(--rk-placar); font-weight: 700; font-size: 36px; text-transform: uppercase; letter-spacing: .02em; }
+.tv-cartao-titulo span { font-size: 18px; color: var(--rk-suave); }
+.tv-colunas {
+    list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(10, minmax(0, 1fr));
+    grid-auto-flow: column; gap: 10px 22px;
+}
+.tv-item {
+    display: grid; grid-template-columns: 50px 52px minmax(0, 1fr) auto; align-items: center; gap: 14px;
+    background: var(--rk-linha); border-radius: 16px; padding: 0 18px 0 12px; border: 1px solid transparent; min-height: 0;
+}
+.tv-item.rk-top-1 { background: linear-gradient(90deg, rgba(242, 193, 78, .16), var(--rk-linha) 50%); }
+.tv-item .rk-medalha { width: 42px; height: 42px; font-size: 24px; }
+.tv-item .rk-seta { font-size: 15px; }
+.tv-item .rk-avatar { width: 52px; height: 52px; font-size: 19px; }
+.tv-nome { font-weight: 700; font-size: 25px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; }
+.tv-nome small { font-weight: 500; font-size: 17px; color: var(--rk-suave); margin-left: 8px; }
+.tv-item .rk-trilho { height: 10px; }
+.tv-item .rk-num { font-size: 38px; }
+.tv-item .rk-num span { font-size: 18px; }
+.tv-item .rk-dif { font-size: 15px; }
+
+.tv-lateral { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 20px; min-height: 0; }
+.tv-destaque { background: linear-gradient(135deg, #0d3556, #082440); border: 2px solid rgba(242, 193, 78, .5); border-radius: 22px; padding: 18px 24px; display: grid; gap: 4px; }
+.tv-destaque .rk-rotulo { font-size: 18px; }
+.tv-destaque-com-foto { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 18px; }
+.tv-destaque-com-foto > div:first-child { display: grid; gap: 4px; }
+.tv-destaque-foto {
+    width: 140px; height: 140px; border-radius: 50%; overflow: hidden; flex: none;
+    border: 4px solid var(--rk-ouro); box-shadow: 0 0 0 6px rgba(242, 193, 78, .15), 0 10px 30px rgba(0, 0, 0, .35);
+    background: linear-gradient(135deg, var(--rk-teal), #003457); display: grid; place-items: center;
+}
+.tv-destaque-foto img { width: 100%; height: 100%; object-fit: cover; }
+.tv-destaque-foto span { font-family: var(--rk-placar); font-weight: 700; font-size: 52px; color: #fff; }
+.tv-quem { font-size: 32px; font-weight: 700; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-detalhe { font-size: 19px; color: var(--rk-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-peso-grande { font-family: var(--rk-placar); font-weight: 700; font-size: 64px; line-height: .95; color: var(--rk-ouro); font-variant-numeric: tabular-nums; }
+.tv-peso-grande span { font-size: 28px; color: var(--rk-suave); }
+.tv-mini { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.tv-mini li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 12px; background: var(--rk-linha); border-radius: 14px; padding: 6px 14px; }
+.tv-mini .rk-medalha { width: 32px; height: 32px; font-size: 18px; }
+.tv-mini-nome { font-weight: 700; font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-mini-sub { font-size: 15px; color: var(--rk-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-mini-valor { font-family: var(--rk-placar); font-weight: 700; font-size: 30px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv-subtitulo { font-family: var(--rk-placar); font-weight: 700; font-size: 26px; text-transform: uppercase; color: var(--rk-suave); margin: 14px 0 8px; letter-spacing: .04em; }
+.tv-nota { font-size: 14px; color: var(--rk-suave); margin-top: 8px; }
+
+.tv-faixa { display: flex; align-items: center; gap: 20px; min-width: 0; background: var(--rk-linha); border: 1px solid var(--rk-borda); border-radius: 18px; padding: 14px 22px; font-size: 26px; white-space: nowrap; overflow: hidden; }
+.tv-faixa-tag { font-size: 16px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; background: var(--rk-teal); color: #fff; padding: 6px 12px; border-radius: 8px; flex: none; }
+.tv-faixa b { color: var(--rk-ouro); font-family: var(--rk-placar); font-size: 34px; }
+.tv-faixa-hora { margin-left: auto; color: var(--rk-suave); font-size: 20px; }
+.tv-pagina { font-size: 18px; color: var(--rk-teal-claro); font-weight: 600; }
+
+.tv-espera { display: grid; justify-items: center; align-content: center; gap: 22px; text-align: center; height: 1080px; }
+.tv-espera .tv-logo { width: 220px; height: 220px; }
+.tv-espera p { margin: 0; font-size: 30px; color: var(--rk-suave); }
+.tv-espera .rk-selo-parceiros { margin-top: 24px; }

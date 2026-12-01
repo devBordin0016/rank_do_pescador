@@ -1,4 +1,6 @@
-@php($usuario = auth()->user())
+@php
+    $usuario = auth()->user();
+@endphp
 
 <div {{ $attributes }}>
 <flux:dropdown position="bottom" align="start">

@@ -23,7 +23,7 @@ test('security settings page renders without two factor when feature is disabled
     $this->actingAs($user)
         ->get(route('security.edit'))
         ->assertOk()
-        ->assertSee('Update password')
+        ->assertSee('Senha atual')
         ->assertDontSee('Manage your passkeys for passwordless sign-in')
         ->assertDontSee('Add a passkey to sign in without a password')
         ->assertDontSee('Two-factor authentication');
@@ -61,4 +61,21 @@ test('correct password must be provided to update password', function () {
         ->call('updatePassword');
 
     $response->assertHasErrors(['current_password']);
+});
+
+test('new password shorter than 8 characters is rejected', function () {
+    $user = User::factory()->create([
+        'password' => Hash::make('password'),
+    ]);
+
+    $this->actingAs($user);
+
+    Livewire::test('pages::settings.security')
+        ->set('current_password', 'password')
+        ->set('password', 'curta12')
+        ->set('password_confirmation', 'curta12')
+        ->call('updatePassword')
+        ->assertHasErrors(['password' => 'A nova senha precisa ter pelo menos 8 caracteres.']);
+
+    expect(Hash::check('password', $user->refresh()->password))->toBeTrue();
 });

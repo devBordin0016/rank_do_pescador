@@ -5,9 +5,13 @@ use App\Enums\StatusTorneio;
 use App\Models\Pescador;
 use App\Models\Torneio;
 use App\Models\TorneioInscricao;
+use App\Support\DistribuicaoRaias;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -19,7 +23,7 @@ use Livewire\Component;
  */
 new #[Title('Novo torneio')] class extends Component {
     public const ETAPAS = [
-        'dados' => 'Dados e tempos',
+        'dados' => 'Dados e etapas',
         'pescadores' => 'Pescadores',
         'equipes' => 'Equipes',
         'raias' => 'Raias',
@@ -41,6 +45,9 @@ new #[Title('Novo torneio')] class extends Component {
     public $qtd_tempos = 4;
     public $duracao_horas = 2;
     public $duracao_minutos = 0;
+    public $almoco_apos_etapa = '';   // '' = sem almoço
+    public $almoco_horas = 1;
+    public $almoco_minutos = 0;
     public string $modalidade = 'individual';
     public $pescadores_por_equipe = 4;
 
@@ -52,7 +59,10 @@ new #[Title('Novo torneio')] class extends Component {
         $this->autorizar();
 
         if ($torneio?->exists) {
-            abort_unless($torneio->isRascunho(), 403, 'Só torneios em rascunho podem ser configurados.');
+            if (! $torneio->isRascunho()) {
+                $this->voltarParaLista("O torneio \"{$torneio->nome}\" já foi iniciado e não pode mais ser alterado.");
+                return;
+            }
 
             $this->torneioId = $torneio->id;
             $this->nome = $torneio->nome;
@@ -62,6 +72,11 @@ new #[Title('Novo torneio')] class extends Component {
             $this->qtd_tempos = $torneio->qtd_tempos;
             $this->duracao_horas = intdiv($torneio->duracao_tempo_min, 60);
             $this->duracao_minutos = $torneio->duracao_tempo_min % 60;
+            $this->almoco_apos_etapa = $torneio->almoco_apos_etapa ? (string) $torneio->almoco_apos_etapa : '';
+            if ($torneio->almoco_duracao_min) {
+                $this->almoco_horas = intdiv($torneio->almoco_duracao_min, 60);
+                $this->almoco_minutos = $torneio->almoco_duracao_min % 60;
+            }
             $this->modalidade = $torneio->modalidade->value;
             $this->pescadores_por_equipe = $torneio->pescadores_por_equipe ?? 4;
         } else {
@@ -88,13 +103,59 @@ new #[Title('Novo torneio')] class extends Component {
         return $this->torneioId ? Torneio::find($this->torneioId) : null;
     }
 
+    /** Mensagem do erro de "torneio não está mais em rascunho" (tratado em exception()) */
+    private const NAO_EDITAVEL = 'Este torneio não está mais em rascunho.';
+
     /** O torneio precisa continuar em rascunho para ser alterado */
     private function torneioEditavel(): Torneio
     {
         $t = Torneio::findOrFail($this->torneioId);
-        abort_unless($t->isRascunho(), 403, 'Este torneio não está mais em rascunho.');
+        abort_unless($t->isRascunho(), 403, self::NAO_EDITAVEL);
 
         return $t;
+    }
+
+    /**
+     * Erros de "outra tela mexeu no mesmo torneio" viram aviso amigável em vez de
+     * tela de erro. Em todos os casos nada errado é gravado.
+     *  - o torneio foi iniciado em outra tela  → volta para a lista de Torneios
+     *  - equipe/inscrição sumiu (refeita em outra tela) → recarrega e avisa
+     *  - duas pessoas gravaram a mesma raia ao mesmo tempo → recarrega e avisa
+     */
+    public function exception(\Throwable $e, callable $stopPropagation): void
+    {
+        if ($e instanceof HttpException && $e->getStatusCode() === 403 && $e->getMessage() === self::NAO_EDITAVEL) {
+            $this->voltarParaLista('Este torneio já foi iniciado em outra tela e não pode mais ser alterado.');
+            $stopPropagation();
+
+            return;
+        }
+
+        $mudou = $e instanceof ModelNotFoundException
+            || ($e instanceof HttpException && $e->getStatusCode() === 404);
+
+        if ($mudou || $e instanceof UniqueConstraintViolationException) {
+            $this->recarregarDados();
+            Flux::toast(variant: 'warning', duration: 8000, text: $mudou
+                ? 'As equipes ou inscrições mudaram em outra tela. A tela foi atualizada, confira.'
+                : 'Outra pessoa alterou a grade ao mesmo tempo. A grade foi atualizada, confira e digite de novo.');
+            $stopPropagation();
+        }
+    }
+
+    private function voltarParaLista(string $aviso): void
+    {
+        session()->flash('torneio_aviso', $aviso);
+        $this->redirectRoute('torneios.index', navigate: true);
+    }
+
+    /** Descarta o que foi lido do banco nesta requisição, para a tela mostrar o estado atual */
+    private function recarregarDados(): void
+    {
+        unset(
+            $this->torneio, $this->inscritos, $this->equipes, $this->grade,
+            $this->linhasGrade, $this->celulasVazias, $this->semEquipe,
+        );
     }
 
     private function irPara(string $etapa): void
@@ -111,11 +172,48 @@ new #[Title('Novo torneio')] class extends Component {
         return ((int) $this->duracao_horas) * 60 + (int) $this->duracao_minutos;
     }
 
-    /** Prévia dos tempos enquanto digita */
+    /** Minutos que dá para escolher na duração da etapa e do almoço: 0, 5, 10... 55 */
+    public const MINUTOS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
+
+    /** Almoço depois de qual etapa (null = sem almoço ou etapa que não existe) */
+    private function almocoApos(): ?int
+    {
+        $apos = (int) $this->almoco_apos_etapa;
+
+        return $apos >= 1 && $apos < (int) $this->qtd_tempos ? $apos : null;
+    }
+
+    private function almocoDuracao(): int
+    {
+        return ((int) $this->almoco_horas) * 60 + (int) $this->almoco_minutos;
+    }
+
+    /** Se diminuir as etapas e o almoço ficar depois da última, volta para "Sem almoço" */
+    public function updatedQtdTempos(): void
+    {
+        if ($this->almoco_apos_etapa !== '' && ! $this->almocoApos()) {
+            $this->almoco_apos_etapa = '';
+        }
+        $this->resetValidation('almoco_apos_etapa');
+    }
+
+    /** Ex.: "1 h 10 min" (prévia do almoço) */
+    public function almocoDuracaoTexto(): string
+    {
+        return $this->formatarDuracao($this->almocoDuracao());
+    }
+
+    /** Prévia das etapas enquanto digita */
     #[Computed]
     public function previaTempos(): array
     {
-        return Torneio::calcularTempos($this->hora_inicio, (int) $this->qtd_tempos, $this->duracaoTotal());
+        return Torneio::calcularTempos(
+            $this->hora_inicio,
+            (int) $this->qtd_tempos,
+            $this->duracaoTotal(),
+            $this->almocoApos(),
+            $this->almocoDuracao(),
+        );
     }
 
     public function salvarDados(): void
@@ -130,7 +228,10 @@ new #[Title('Novo torneio')] class extends Component {
             'hora_inicio' => ['required', 'date_format:H:i'],
             'qtd_tempos' => ['required', 'integer', 'min:1', 'max:20'],
             'duracao_horas' => ['required', 'integer', 'min:0', 'max:12'],
-            'duracao_minutos' => ['required', 'integer', Rule::in([0, 15, 30, 45])],
+            'duracao_minutos' => ['required', 'integer', Rule::in(self::MINUTOS)],
+            'almoco_apos_etapa' => ['nullable', 'integer', 'min:1', 'lt:qtd_tempos'],
+            'almoco_horas' => ['required', 'integer', 'min:0', 'max:5'],
+            'almoco_minutos' => ['required', 'integer', Rule::in(self::MINUTOS)],
             'modalidade' => ['required', Rule::enum(Modalidade::class)],
             'pescadores_por_equipe' => [Rule::requiredIf($this->modalidade === 'equipe'), 'nullable', 'integer', 'min:2', 'max:50'],
         ], [
@@ -139,15 +240,16 @@ new #[Title('Novo torneio')] class extends Component {
             'qtd_raias.min' => 'O torneio precisa de pelo menos 1 raia.',
             'qtd_raias.max' => 'Máximo de 2000 raias.',
             'hora_inicio.date_format' => 'Use o formato 08:00.',
-            'qtd_tempos.min' => 'O torneio precisa de pelo menos 1 tempo.',
-            'qtd_tempos.max' => 'Máximo de 20 tempos.',
+            'almoco_apos_etapa.lt' => 'O almoço precisa ser antes da última etapa.',
+            'qtd_tempos.min' => 'O torneio precisa de pelo menos 1 etapa.',
+            'qtd_tempos.max' => 'Máximo de 20 etapas.',
             'pescadores_por_equipe.required' => 'Informe quantos pescadores tem cada equipe.',
             'pescadores_por_equipe.min' => 'Uma equipe precisa de pelo menos 2 pescadores.',
         ]);
 
         $duracao = $this->duracaoTotal();
         if ($duracao < 10) {
-            $this->addError('duracao_horas', 'Cada tempo precisa ter pelo menos 10 minutos.');
+            $this->addError('duracao_horas', 'Cada etapa precisa ter pelo menos 10 minutos.');
             return;
         }
 
@@ -158,6 +260,8 @@ new #[Title('Novo torneio')] class extends Component {
             'qtd_raias' => (int) $this->qtd_raias,
             'qtd_tempos' => (int) $this->qtd_tempos,
             'duracao_tempo_min' => $duracao,
+            'almoco_apos_etapa' => $this->almocoApos(),
+            'almoco_duracao_min' => $this->almocoApos() ? $this->almocoDuracao() : null,
             'modalidade' => $this->modalidade,
             'pescadores_por_equipe' => $this->modalidade === 'equipe' ? (int) $this->pescadores_por_equipe : null,
         ];
@@ -177,15 +281,21 @@ new #[Title('Novo torneio')] class extends Component {
         $torneio = $this->torneioEditavel();
         $inscritos = $torneio->inscricoes()->count();
 
-        if ((int) $this->qtd_raias < $inscritos) {
-            $this->addError('qtd_raias', "Já existem {$inscritos} pescadores inscritos. O número de raias não pode ser menor que isso.");
+        // Individual: 1 pescador por raia. Equipes: 1 equipe por raia.
+        $porRaia = $dados['pescadores_por_equipe'] ?? 1;
+        if ($dados['qtd_raias'] * $porRaia < $inscritos) {
+            $this->addError('qtd_raias', $porRaia > 1
+                ? "Já existem {$inscritos} pescadores inscritos ({$porRaia} por equipe). Precisa de pelo menos ".((int) ceil($inscritos / $porRaia)).' raias.'
+                : "Já existem {$inscritos} pescadores inscritos. O número de raias não pode ser menor que isso.");
             return;
         }
 
         DB::transaction(function () use ($torneio, $dados) {
             $mudouEquipes = $torneio->modalidade->value !== $dados['modalidade']
                 || (int) $torneio->pescadores_por_equipe !== (int) $dados['pescadores_por_equipe'];
-            $mudouRaias = (int) $torneio->qtd_tempos !== $dados['qtd_tempos']
+            // Mudar a modalidade também muda quem é dono da raia (pescador ou equipe)
+            $mudouRaias = $mudouEquipes
+                || (int) $torneio->qtd_tempos !== $dados['qtd_tempos']
                 || (int) $torneio->qtd_raias !== $dados['qtd_raias'];
 
             // Se a regra mudou, as equipes/raias montadas antes deixam de valer
@@ -195,7 +305,7 @@ new #[Title('Novo torneio')] class extends Component {
             }
             if ($mudouRaias && $torneio->raias()->exists()) {
                 $torneio->raias()->delete();
-                Flux::toast(variant: 'warning', text: 'Raias ou tempos mudaram: a distribuição de raias foi apagada.');
+                Flux::toast(variant: 'warning', text: 'Raias ou etapas mudaram: a distribuição de raias foi apagada.');
             }
 
             $torneio->update($dados);
@@ -219,10 +329,9 @@ new #[Title('Novo torneio')] class extends Component {
         return TorneioInscricao::query()
             ->select('torneio_inscricoes.*')
             ->join('pescadores', 'pescadores.id', '=', 'torneio_inscricoes.pescador_id')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with('pescador.user')
+            ->with('pescador')
             ->where('torneio_inscricoes.torneio_id', $this->torneioId)
-            ->orderBy('users.name')
+            ->orderBy('pescadores.nome')
             ->get();
     }
 
@@ -238,20 +347,18 @@ new #[Title('Novo torneio')] class extends Component {
 
         return Pescador::query()
             ->select('pescadores.*')
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->with('user')
-            ->where('users.ativo', true)
+            ->where('pescadores.ativo', true)
             ->whereNotIn('pescadores.id', TorneioInscricao::where('torneio_id', $this->torneioId)->select('pescador_id'))
             ->when($busca !== '', function ($q) use ($busca, $numeros) {
                 $q->where(function ($q) use ($busca, $numeros) {
-                    $q->where('users.name', 'like', "%{$busca}%")
+                    $q->where('pescadores.nome', 'like', "%{$busca}%")
                       ->orWhere('pescadores.apelido', 'like', "%{$busca}%");
                     if (strlen($numeros) >= 3) {
                         $q->orWhere('pescadores.celular', 'like', "%{$numeros}%");
                     }
                 });
             })
-            ->orderBy('users.name')
+            ->orderBy('pescadores.nome')
             ->limit(30)
             ->get();
     }
@@ -264,8 +371,7 @@ new #[Title('Novo torneio')] class extends Component {
         }
 
         return Pescador::query()
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->where('users.ativo', true)
+            ->where('pescadores.ativo', true)
             ->whereNotIn('pescadores.id', TorneioInscricao::where('torneio_id', $this->torneioId)->select('pescador_id'))
             ->count();
     }
@@ -275,13 +381,13 @@ new #[Title('Novo torneio')] class extends Component {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
 
-        if ($torneio->inscricoes()->count() >= $torneio->qtd_raias) {
-            Flux::toast(variant: 'danger', text: "Todas as {$torneio->qtd_raias} raias já estão ocupadas.");
+        if ($torneio->inscricoes()->count() >= $torneio->vagas()) {
+            Flux::toast(variant: 'danger', text: "O torneio já está completo: {$torneio->vagas()} vagas em {$torneio->qtd_raias} raias.");
             return;
         }
 
-        $pescador = Pescador::with('user')->findOrFail($pescadorId);
-        if (! $pescador->user->ativo) {
+        $pescador = Pescador::findOrFail($pescadorId);
+        if (! $pescador->ativo) {
             Flux::toast(variant: 'danger', text: 'Pescador inativo não pode ser inscrito.');
             return;
         }
@@ -297,17 +403,16 @@ new #[Title('Novo torneio')] class extends Component {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
 
-        $vagas = $torneio->qtd_raias - $torneio->inscricoes()->count();
+        $vagas = $torneio->vagas() - $torneio->inscricoes()->count();
         if ($vagas <= 0) {
-            Flux::toast(variant: 'danger', text: 'Não há raias livres.');
+            Flux::toast(variant: 'danger', text: 'Não há vagas livres.');
             return;
         }
 
         $ids = Pescador::query()
-            ->join('users', 'users.id', '=', 'pescadores.user_id')
-            ->where('users.ativo', true)
+            ->where('pescadores.ativo', true)
             ->whereNotIn('pescadores.id', TorneioInscricao::where('torneio_id', $torneio->id)->select('pescador_id'))
-            ->orderBy('users.name')
+            ->orderBy('pescadores.nome')
             ->limit($vagas)
             ->pluck('pescadores.id');
 
@@ -319,7 +424,7 @@ new #[Title('Novo torneio')] class extends Component {
         Flux::toast(
             variant: 'success',
             text: $sobra > 0
-                ? "{$ids->count()} inscritos. Acabaram as raias: {$sobra} pescadores ficaram de fora."
+                ? "{$ids->count()} inscritos. Acabaram as vagas: {$sobra} pescadores ficaram de fora."
                 : "{$ids->count()} pescadores inscritos.",
         );
     }
@@ -394,7 +499,7 @@ new #[Title('Novo torneio')] class extends Component {
 
         return \App\Models\TorneioEquipe::query()
             ->where('torneio_id', $this->torneioId)
-            ->with(['integrantes' => fn ($q) => $q->with('pescador.user')])
+            ->with(['integrantes' => fn ($q) => $q->with('pescador')])
             ->orderBy('ordem')
             ->get();
     }
@@ -456,7 +561,7 @@ new #[Title('Novo torneio')] class extends Component {
         $inscricoes = $torneio->inscricoes()->get()->shuffle();
 
         if ($inscricoes->count() === 0 || $inscricoes->count() % $por !== 0) {
-            Flux::toast(variant: 'danger', text: 'A quantidade de inscritos não fecha com o tamanho das equipes. Ajuste na etapa Pescadores.');
+            Flux::toast(variant: 'danger', text: 'A quantidade de inscritos não fecha com o tamanho das equipes. Ajuste no passo Pescadores.');
             return;
         }
 
@@ -551,65 +656,89 @@ new #[Title('Novo torneio')] class extends Component {
     }
 
     // =====================================================================
-    // Etapa 4: Raias (raia de cada pescador em cada tempo)
+    // Etapa 4: Raias (individual: raia de cada pescador; equipes: raia da equipe)
     // =====================================================================
 
+    private function distribuicao(?Torneio $torneio = null): DistribuicaoRaias
+    {
+        return new DistribuicaoRaias($torneio ?? $this->torneio);
+    }
+
     /**
-     * Grade: [inscricao_id => [tempo => raia]]
+     * Grade: [dono_id => [etapa => raia]] (dono = equipe ou inscrição)
      */
     #[Computed]
     public function grade(): array
     {
-        $grade = [];
-        if (! $this->torneioId) {
-            return $grade;
-        }
-
-        foreach (\App\Models\TorneioRaia::where('torneio_id', $this->torneioId)->get() as $r) {
-            $grade[$r->inscricao_id][$r->tempo] = $r->raia;
-        }
-
-        return $grade;
+        return $this->torneio ? $this->distribuicao()->grade() : [];
     }
 
-    /** Inscritos na ordem da grade: por equipe e depois por nome */
+    /**
+     * Linhas da grade. Equipes: uma linha por equipe, com os integrantes.
+     * Individual: uma linha por pescador, por nome.
+     *
+     * @return \Illuminate\Support\Collection<int, array{id:int, nome:string, foto_url:?string, iniciais_de:string, detalhe:string}>
+     */
     #[Computed]
     public function linhasGrade()
     {
-        $ordemEquipe = $this->equipes->pluck('ordem', 'id');
+        if ($this->torneio?->isEquipe()) {
+            return $this->equipes->map(fn ($eq) => [
+                'id' => $eq->id,
+                'nome' => $eq->nome,
+                'foto_url' => null,
+                'iniciais_de' => $eq->nome,
+                'detalhe' => $eq->integrantes->map(fn ($i) => $i->pescador->nome_exibicao)->sort()->implode(', '),
+            ])->values();
+        }
 
         return $this->inscritos
-            ->sortBy(fn ($i) => [($ordemEquipe[$i->equipe_id] ?? 9999), mb_strtolower($i->pescador->user->name)])
-            ->values();
+            ->sortBy(fn ($i) => mb_strtolower($i->pescador->nome))
+            ->map(fn ($i) => [
+                'id' => $i->id,
+                'nome' => $i->pescador->nome_exibicao,
+                'foto_url' => $i->pescador->foto_url,
+                'iniciais_de' => $i->pescador->nome,
+                'detalhe' => '',
+            ])->values();
     }
 
     #[Computed]
     public function celulasVazias(): int
     {
-        $t = $this->torneio;
-        $preenchidas = collect($this->grade)->sum(fn ($tempos) => count($tempos));
+        return $this->torneio ? $this->distribuicao()->pendentes() : 0;
+    }
 
-        return max(0, $this->inscritos->count() * (int) $t?->qtd_tempos - $preenchidas);
+    /** Nome do dono da raia para as mensagens (equipe ou pescador) */
+    private function nomeDono(Torneio $torneio, ?int $donoId): string
+    {
+        if (! $donoId) {
+            return '';
+        }
+
+        return $torneio->isEquipe()
+            ? (string) $torneio->equipes()->whereKey($donoId)->value('nome')
+            : (string) $torneio->inscricoes()->with('pescador')->find($donoId)?->pescador->nome;
     }
 
     /**
-     * Define a raia de um pescador em um tempo.
-     * Se a raia já estiver com outro pescador naquele tempo, os dois TROCAM.
+     * Define a raia de um dono (equipe ou pescador) em uma etapa.
+     * Se a raia já estiver com outro naquela etapa, os dois TROCAM.
      */
-    public function definirRaia(int $inscricaoId, int $tempo, $valor): void
+    public function definirRaia(int $donoId, int $etapa, $valor): void
     {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
+        $distribuicao = $this->distribuicao($torneio);
 
-        abort_unless($tempo >= 1 && $tempo <= $torneio->qtd_tempos, 400);
-        $inscricao = $torneio->inscricoes()->with('pescador.user')->findOrFail($inscricaoId);
+        abort_unless($etapa >= 1 && $etapa <= $torneio->qtd_tempos, 400);
+        abort_unless($distribuicao->pertence($donoId), 404);
 
         $valor = trim((string) $valor);
-        $atual = \App\Models\TorneioRaia::where('inscricao_id', $inscricao->id)->where('tempo', $tempo)->first();
 
-        // Campo apagado = tira a raia daquele tempo
+        // Campo apagado = tira a raia daquela etapa
         if ($valor === '') {
-            $atual?->delete();
+            $distribuicao->remover($donoId, $etapa);
             return;
         }
 
@@ -620,174 +749,66 @@ new #[Title('Novo torneio')] class extends Component {
             return;
         }
 
-        if ($atual && $atual->raia === $raia) {
-            return;
-        }
+        $resultado = $distribuicao->definir($donoId, $etapa, $raia);
 
-        $ocupante = \App\Models\TorneioRaia::with('inscricao.pescador.user')
-            ->where('torneio_id', $torneio->id)->where('tempo', $tempo)->where('raia', $raia)->first();
-
-        DB::transaction(function () use ($torneio, $inscricao, $tempo, $raia, $atual, $ocupante) {
-            $raiaAntiga = $atual?->raia;
-            $atual?->delete();
-
-            if ($ocupante) {
-                if ($raiaAntiga) {
-                    $ocupante->update(['raia' => $raiaAntiga]);
-                } else {
-                    $ocupante->delete();
-                }
-            }
-
-            \App\Models\TorneioRaia::create([
-                'torneio_id' => $torneio->id,
-                'inscricao_id' => $inscricao->id,
-                'tempo' => $tempo,
-                'raia' => $raia,
-            ]);
-        });
-
-        if ($ocupante) {
-            $outro = $ocupante->inscricao->pescador->user->name;
-            Flux::toast(text: $atual
-                ? "Tempo {$tempo}: {$inscricao->pescador->user->name} e {$outro} trocaram de raia."
-                : "Tempo {$tempo}: a raia {$raia} era de {$outro}, que ficou sem raia nesse tempo.");
+        if ($resultado['ocupante']) {
+            $este = $this->nomeDono($torneio, $donoId);
+            $outro = $this->nomeDono($torneio, $resultado['ocupante']);
+            Flux::toast(text: $resultado['trocou']
+                ? "Etapa {$etapa}: {$este} e {$outro} trocaram de raia."
+                : "Etapa {$etapa}: a raia {$raia} era de {$outro}, que ficou sem raia nessa etapa.");
         }
     }
 
-    /** Sorteia todas as raias de todos os tempos */
+    /** Sorteia todas as raias de todas as etapas */
     public function sortearRaias(): void
     {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
+        $distribuicao = $this->distribuicao($torneio);
 
-        $ids = $torneio->inscricoes()->pluck('id')->all();
-        if (! $ids) {
-            Flux::toast(variant: 'danger', text: 'Nenhum pescador inscrito.');
+        if (! $distribuicao->donos()) {
+            Flux::toast(variant: 'danger', text: $torneio->isEquipe() ? 'Monte as equipes primeiro.' : 'Nenhum pescador inscrito.');
             return;
         }
 
-        $raias = range(1, $torneio->qtd_raias);
-        $usadas = []; // inscricao_id => raias que ele já teve (para evitar repetir)
-        $linhas = [];
+        $distribuicao->sortearTodos();
 
-        for ($tempo = 1; $tempo <= $torneio->qtd_tempos; $tempo++) {
-            // Tenta algumas vezes achar um sorteio em que ninguém repete raia
-            $melhor = null;
-            $menosRepeticoes = PHP_INT_MAX;
-            for ($tentativa = 0; $tentativa < 60; $tentativa++) {
-                $embaralhadas = $raias;
-                shuffle($embaralhadas);
-                $repeticoes = 0;
-                foreach ($ids as $i => $id) {
-                    if (in_array($embaralhadas[$i], $usadas[$id] ?? [], true)) {
-                        $repeticoes++;
-                    }
-                }
-                if ($repeticoes < $menosRepeticoes) {
-                    $melhor = $embaralhadas;
-                    $menosRepeticoes = $repeticoes;
-                }
-                if ($repeticoes === 0) {
-                    break;
-                }
-            }
-
-            foreach ($ids as $i => $id) {
-                $usadas[$id][] = $melhor[$i];
-                $linhas[] = [
-                    'torneio_id' => $torneio->id,
-                    'inscricao_id' => $id,
-                    'tempo' => $tempo,
-                    'raia' => $melhor[$i],
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ];
-            }
-        }
-
-        DB::transaction(function () use ($torneio, $linhas) {
-            $torneio->raias()->delete();
-            foreach (array_chunk($linhas, 500) as $lote) {
-                \App\Models\TorneioRaia::insert($lote);
-            }
-        });
-
-        Flux::toast(variant: 'success', text: 'Raias sorteadas para todos os tempos.');
+        Flux::toast(variant: 'success', text: 'Raias sorteadas para todas as etapas.');
     }
 
-    /** Sorteia só um pescador, em todos os tempos, usando as raias livres */
-    public function sortearPescador(int $inscricaoId): void
+    /** Sorteia só uma equipe (ou um pescador), em todas as etapas, usando as raias livres */
+    public function sortearDono(int $donoId): void
     {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
-        $inscricao = $torneio->inscricoes()->findOrFail($inscricaoId);
+        $distribuicao = $this->distribuicao($torneio);
 
-        DB::transaction(function () use ($torneio, $inscricao) {
-            \App\Models\TorneioRaia::where('inscricao_id', $inscricao->id)->delete();
-            $jaTeve = [];
+        abort_unless($distribuicao->pertence($donoId), 404);
 
-            for ($tempo = 1; $tempo <= $torneio->qtd_tempos; $tempo++) {
-                $ocupadas = \App\Models\TorneioRaia::where('torneio_id', $torneio->id)->where('tempo', $tempo)->pluck('raia')->all();
-                $livres = array_values(array_diff(range(1, $torneio->qtd_raias), $ocupadas));
-                $preferidas = array_values(array_diff($livres, $jaTeve));
-                $opcoes = $preferidas ?: $livres;
-
-                if ($opcoes) {
-                    $raia = $opcoes[array_rand($opcoes)];
-                } else {
-                    // Todas ocupadas: troca com um pescador aleatório naquele tempo
-                    $outro = \App\Models\TorneioRaia::where('torneio_id', $torneio->id)->where('tempo', $tempo)->inRandomOrder()->first();
-                    if (! $outro) {
-                        continue;
-                    }
-                    $raia = $outro->raia;
-                    $outro->delete(); // o outro fica sem raia nesse tempo; aparece como pendente na grade
-                }
-
-                $jaTeve[] = $raia;
-                \App\Models\TorneioRaia::create([
-                    'torneio_id' => $torneio->id,
-                    'inscricao_id' => $inscricao->id,
-                    'tempo' => $tempo,
-                    'raia' => $raia,
-                ]);
-            }
-        });
+        $distribuicao->sortearDono($donoId);
     }
 
-    /** Raia fixa: copia o Tempo 1 para todos os outros tempos */
+    /** Raia fixa: copia a Etapa 1 para todas as outras */
     public function repetirTempo1(): void
     {
         $this->autorizar();
         $torneio = $this->torneioEditavel();
 
-        $tempo1 = \App\Models\TorneioRaia::where('torneio_id', $torneio->id)->where('tempo', 1)->get();
-        if ($tempo1->isEmpty()) {
-            Flux::toast(variant: 'danger', text: 'Preencha ou sorteie o Tempo 1 primeiro.');
+        if (! $this->distribuicao($torneio)->repetirEtapa1()) {
+            Flux::toast(variant: 'danger', text: 'Preencha ou sorteie a Etapa 1 primeiro.');
             return;
         }
 
-        DB::transaction(function () use ($torneio, $tempo1) {
-            \App\Models\TorneioRaia::where('torneio_id', $torneio->id)->where('tempo', '>', 1)->delete();
-            $linhas = [];
-            for ($tempo = 2; $tempo <= $torneio->qtd_tempos; $tempo++) {
-                foreach ($tempo1 as $r) {
-                    $linhas[] = ['torneio_id' => $torneio->id, 'inscricao_id' => $r->inscricao_id, 'tempo' => $tempo, 'raia' => $r->raia, 'created_at' => now(), 'updated_at' => now()];
-                }
-            }
-            foreach (array_chunk($linhas, 500) as $lote) {
-                \App\Models\TorneioRaia::insert($lote);
-            }
-        });
-
-        Flux::toast(variant: 'success', text: 'Cada pescador fica na mesma raia em todos os tempos.');
+        Flux::toast(variant: 'success', text: $torneio->isEquipe()
+            ? 'Cada equipe fica na mesma raia em todas as etapas.'
+            : 'Cada pescador fica na mesma raia em todas as etapas.');
     }
 
     public function limparRaias(): void
     {
         $this->autorizar();
-        $this->torneioEditavel()->raias()->delete();
+        $this->distribuicao($this->torneioEditavel())->limpar();
         Flux::toast(text: 'Todas as raias foram apagadas.');
     }
 
@@ -811,6 +832,16 @@ new #[Title('Novo torneio')] class extends Component {
     /** ['peso' => [['descricao' => 'R$ 1.000']], 'quantidade' => [...], 'maior_peixe' => [...]] */
     public array $premios = ['peso' => [], 'quantidade' => [], 'maior_peixe' => []];
 
+    /** Regra opcional: quem ficou no pódio do peso não leva maior peixe */
+    public bool $maiorPeixeForaDoPodio = false;
+    public $podioPosicoes = 3;
+
+    /** Corrigiu o número do pódio: o erro antigo some na hora */
+    public function updatedPodioPosicoes(): void
+    {
+        $this->resetValidation('podioPosicoes');
+    }
+
     private function carregarPremios(): void
     {
         $this->premios = ['peso' => [], 'quantidade' => [], 'maior_peixe' => []];
@@ -818,6 +849,10 @@ new #[Title('Novo torneio')] class extends Component {
         if (! $this->torneioId) {
             return;
         }
+
+        $podio = Torneio::whereKey($this->torneioId)->value('maior_peixe_exclui_podio');
+        $this->maiorPeixeForaDoPodio = (bool) $podio;
+        $this->podioPosicoes = $podio ?: 3;
 
         foreach (\App\Models\TorneioPremio::where('torneio_id', $this->torneioId)->orderBy('colocacao')->get() as $p) {
             if (array_key_exists($p->categoria, $this->premios)) {
@@ -831,10 +866,6 @@ new #[Title('Novo torneio')] class extends Component {
         $this->autorizar();
         abort_unless(array_key_exists($categoria, $this->premios), 400);
 
-        if ($categoria === 'maior_peixe' && count($this->premios[$categoria]) >= 1) {
-            Flux::toast(variant: 'danger', text: 'O maior peixe tem um único prêmio.');
-            return;
-        }
         if (count($this->premios[$categoria]) >= 20) {
             Flux::toast(variant: 'danger', text: 'Máximo de 20 colocações por categoria.');
             return;
@@ -883,11 +914,19 @@ new #[Title('Novo torneio')] class extends Component {
 
         $this->validate([
             'premios.*.*.descricao' => ['nullable', 'string', 'max:200'],
+            'podioPosicoes' => [Rule::requiredIf($this->maiorPeixeForaDoPodio), 'nullable', 'integer', 'min:1', 'max:20'],
         ], [
             'premios.*.*.descricao.max' => 'O prêmio pode ter no máximo 200 caracteres.',
+            'podioPosicoes.required' => 'Informe quantas posições do ranking de peso formam o pódio.',
+            'podioPosicoes.min' => 'O pódio precisa ter pelo menos 1 posição.',
+            'podioPosicoes.max' => 'O pódio pode ter no máximo 20 posições.',
         ]);
 
         DB::transaction(function () use ($torneio) {
+            $torneio->update([
+                'maior_peixe_exclui_podio' => $this->maiorPeixeForaDoPodio ? (int) $this->podioPosicoes : null,
+            ]);
+
             $torneio->premios()->delete();
 
             foreach ($this->premios as $categoria => $lista) {
@@ -944,9 +983,10 @@ new #[Title('Novo torneio')] class extends Component {
 
         $itens[] = [
             'etapa' => 'dados',
-            'titulo' => 'Dados e tempos',
-            'detalhe' => count($tempos).' tempo(s) de '.$this->formatarDuracao($t->duracao_tempo_min)
-                .' · '.($tempos[0]['inicio'] ?? '').' às '.(last($tempos)['fim'] ?? ''),
+            'titulo' => 'Dados e etapas',
+            'detalhe' => count($tempos).' etapa(s) de '.$this->formatarDuracao($t->duracao_tempo_min)
+                .' · previsto '.($tempos[0]['inicio'] ?? '').' às '.(last($tempos)['fim'] ?? '')
+                .($t->almoco_apos_etapa ? " · almoço depois da Etapa {$t->almoco_apos_etapa}" : ''),
             'ok' => count($tempos) > 0,
             'obrigatorio' => true,
         ];
@@ -972,14 +1012,15 @@ new #[Title('Novo torneio')] class extends Component {
             ];
         }
 
-        $total = $n * $t->qtd_tempos;
+        $donos = $this->linhasGrade->count();
+        $total = $donos * $t->qtd_tempos;
         $itens[] = [
             'etapa' => 'raias',
             'titulo' => 'Raias',
             'detalhe' => $this->celulasVazias > 0
                 ? "Faltam {$this->celulasVazias} de {$total} raias"
-                : "{$total} raias definidas, sem conflito",
-            'ok' => $n > 0 && $this->celulasVazias === 0,
+                : "{$total} raias definidas, sem conflito".($t->isEquipe() ? ' (uma por equipe em cada etapa)' : ''),
+            'ok' => $donos > 0 && $this->celulasVazias === 0,
             'obrigatorio' => true,
         ];
 
@@ -987,7 +1028,8 @@ new #[Title('Novo torneio')] class extends Component {
         $itens[] = [
             'etapa' => 'premiacao',
             'titulo' => 'Premiação',
-            'detalhe' => $qtdPremios > 0 ? "{$qtdPremios} prêmio(s) cadastrado(s)" : 'Nenhum prêmio cadastrado (opcional)',
+            'detalhe' => ($qtdPremios > 0 ? "{$qtdPremios} prêmio(s) cadastrado(s)" : 'Nenhum prêmio cadastrado (opcional)')
+                .($t->maior_peixe_exclui_podio ? " · maior peixe não premia os {$t->maior_peixe_exclui_podio} primeiros do peso" : ''),
             'ok' => $qtdPremios > 0,
             'obrigatorio' => false,
         ];
@@ -1031,6 +1073,7 @@ new #[Title('Novo torneio')] class extends Component {
             $torneio->update([
                 'status' => StatusTorneio::EmAndamento,
                 'iniciado_em' => now(),
+                'link_publico_token' => Torneio::novoCodigoLinkPublico(),
             ]);
 
             return true;
@@ -1065,7 +1108,7 @@ new #[Title('Novo torneio')] class extends Component {
         $posAtual = array_search($etapa, $chaves);
         $semEquipes = $this->torneio && ! $this->torneio->isEquipe();
     @endphp
-    <nav aria-label="Etapas" class="flex flex-wrap gap-x-4 gap-y-2 rounded-2xl border border-[#dde8ec] bg-white px-5 py-3">
+    <nav aria-label="Passos do cadastro" class="flex flex-wrap gap-x-4 gap-y-2 rounded-2xl border border-[#dde8ec] bg-white px-5 py-3">
         @foreach ($this::ETAPAS as $chave => $rotulo)
             @php
                 $i = array_search($chave, $chaves);
@@ -1108,22 +1151,28 @@ new #[Title('Novo torneio')] class extends Component {
 
             <section class="flex flex-col gap-5 rounded-2xl border border-[#dde8ec] bg-white p-6">
                 <div class="flex flex-col gap-1">
-                    <h2 class="text-lg font-bold">Tempos de pesca</h2>
-                    <p class="text-sm text-[#5b6f7c]">No fim de cada tempo, todos os pescadores trocam de raia ao mesmo tempo</p>
+                    <h2 class="text-lg font-bold">Etapas de pesca</h2>
+                    <p class="text-sm text-[#5b6f7c]">No fim de cada etapa, todos os pescadores trocam de raia juntos</p>
                 </div>
+
+                <p class="flex items-start gap-2 rounded-xl border border-[#cfe7ea] bg-[#f2fafb] px-3.5 py-2.5 text-sm text-[#23394a]">
+                    <flux:icon.information-circle class="mt-px size-5 shrink-0 text-[#008291]" />
+                    O relógio começa quando clicar em "Iniciar Etapa 1" na Pesagem, e cada etapa seguinte começa no clique em "Iniciar Etapa". Os horários abaixo são só a previsão.
+                </p>
+
                 <div class="grid gap-4 md:grid-cols-3">
-                    <flux:input wire:model.live.debounce.300ms="hora_inicio" type="time" label="Hora de início" />
-                    <flux:input wire:model.live.debounce.300ms="qtd_tempos" type="number" min="1" max="20" label="Quantidade de tempos" />
+                    <flux:input wire:model.live.debounce.300ms="hora_inicio" type="time" label="Horário previsto" />
+                    <flux:input wire:model.live.debounce.300ms="qtd_tempos" type="number" min="1" max="20" label="Quantidade de etapas" />
                     <div class="flex flex-col gap-2">
-                        <flux:label>Duração de cada tempo</flux:label>
+                        <flux:label>Duração de cada etapa</flux:label>
                         <div class="grid grid-cols-2 gap-3">
-                            <flux:select wire:model.live="duracao_horas" aria-label="Horas">
+                            <flux:select wire:model.live="duracao_horas" aria-label="Horas da etapa">
                                 @for ($h = 0; $h <= 12; $h++)
                                     <option value="{{ $h }}">{{ $h }} h</option>
                                 @endfor
                             </flux:select>
-                            <flux:select wire:model.live="duracao_minutos" aria-label="Minutos">
-                                @foreach ([0, 15, 30, 45] as $m)
+                            <flux:select wire:model.live="duracao_minutos" aria-label="Minutos da etapa">
+                                @foreach ($this::MINUTOS as $m)
                                     <option value="{{ $m }}">{{ str_pad($m, 2, '0', STR_PAD_LEFT) }} min</option>
                                 @endforeach
                             </flux:select>
@@ -1132,13 +1181,46 @@ new #[Title('Novo torneio')] class extends Component {
                     </div>
                 </div>
 
+                <div class="grid gap-4 md:grid-cols-3">
+                    <flux:select wire:model.live="almoco_apos_etapa" label="Intervalo de almoço">
+                        <option value="">Sem almoço</option>
+                        @for ($e = 1; $e < (int) $qtd_tempos && $e <= 20; $e++)
+                            <option value="{{ $e }}">Depois da Etapa {{ $e }}</option>
+                        @endfor
+                    </flux:select>
+
+                    @if ($almoco_apos_etapa !== '')
+                        <div class="flex flex-col gap-2">
+                            <flux:label>Duração prevista do almoço</flux:label>
+                            <div class="grid grid-cols-2 gap-3">
+                                <flux:select wire:model.live="almoco_horas" aria-label="Horas do almoço">
+                                    @for ($h = 0; $h <= 5; $h++)
+                                        <option value="{{ $h }}">{{ $h }} h</option>
+                                    @endfor
+                                </flux:select>
+                                <flux:select wire:model.live="almoco_minutos" aria-label="Minutos do almoço">
+                                    @foreach ($this::MINUTOS as $m)
+                                        <option value="{{ $m }}">{{ str_pad($m, 2, '0', STR_PAD_LEFT) }} min</option>
+                                    @endforeach
+                                </flux:select>
+                            </div>
+                        </div>
+                    @endif
+                </div>
+
                 @if (count($this->previaTempos) > 0)
-                    <ul aria-label="Prévia dos tempos" class="flex flex-wrap gap-3">
+                    <ul aria-label="Prévia das etapas" class="flex flex-wrap items-stretch gap-3">
                         @foreach ($this->previaTempos as $tp)
                             <li class="flex min-w-[140px] flex-1 flex-col gap-0.5 rounded-xl border border-[#cfe7ea] bg-[#f2fafb] px-3.5 py-3">
-                                <span class="text-xs font-bold uppercase tracking-wider text-[#006b78]">Tempo {{ $tp['numero'] }}</span>
+                                <span class="text-xs font-bold uppercase tracking-wider text-[#006b78]">Etapa {{ $tp['numero'] }}</span>
                                 <span class="text-[17px] font-bold text-[#003457]">{{ $tp['inicio'] }} – {{ $tp['fim'] }}</span>
                             </li>
+                            @if ($tp['almoco_depois'])
+                                <li class="flex flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[#f3d9a4] bg-[#fff7e6] px-3 py-3 text-[#7a4b00]">
+                                    <span class="text-xs font-bold uppercase tracking-wider">Almoço</span>
+                                    <span class="text-sm font-semibold">{{ $this->almocoDuracaoTexto() }}</span>
+                                </li>
+                            @endif
                         @endforeach
                     </ul>
                     <p class="text-sm text-[#4a5f6e]">
@@ -1166,7 +1248,7 @@ new #[Title('Novo torneio')] class extends Component {
                         <span class="flex flex-1 flex-col gap-2.5">
                             <span class="flex flex-col gap-0.5">
                                 <span class="font-bold">Equipes</span>
-                                <span class="text-sm text-[#5b6f7c]">Cada pescador tem a sua raia, e o peso soma para a equipe</span>
+                                <span class="text-sm text-[#5b6f7c]">A equipe pesca junta na mesma raia, troca de raia junta, e o peso de cada um soma para a equipe</span>
                             </span>
                             @if ($modalidade === 'equipe')
                                 <span class="max-w-[220px]">
@@ -1193,7 +1275,8 @@ new #[Title('Novo torneio')] class extends Component {
         @php
             $t = $this->torneio;
             $qtdInscritos = $this->inscritos->count();
-            $percentual = $t->qtd_raias > 0 ? min(100, round($qtdInscritos / $t->qtd_raias * 100)) : 0;
+            $vagas = $t->vagas();
+            $percentual = $vagas > 0 ? min(100, round($qtdInscritos / $vagas * 100)) : 0;
         @endphp
 
         <div class="grid gap-5 lg:grid-cols-2">
@@ -1204,7 +1287,7 @@ new #[Title('Novo torneio')] class extends Component {
                         <h2 class="text-lg font-bold">Pescadores disponíveis</h2>
                         <p class="text-sm text-[#5b6f7c]">Só pescadores ativos · {{ $this->totalDisponiveis }} disponíveis</p>
                     </div>
-                    <flux:button wire:click="inscreverTodos" :disabled="$this->totalDisponiveis === 0 || $qtdInscritos >= $t->qtd_raias">
+                    <flux:button wire:click="inscreverTodos" :disabled="$this->totalDisponiveis === 0 || $qtdInscritos >= $vagas">
                         Inscrever todos
                     </flux:button>
                 </div>
@@ -1214,14 +1297,14 @@ new #[Title('Novo torneio')] class extends Component {
                 <ul class="flex max-h-[520px] flex-col overflow-y-auto">
                     @forelse ($this->disponiveis as $p)
                         <li wire:key="disp-{{ $p->id }}" class="flex items-center gap-3 border-b border-[#edf3f5] px-1 py-2.5 last:border-0">
-                            <x-pescador-avatar :url="$p->foto_url" :nome="$p->user->name" size="36" />
+                            <x-pescador-avatar :url="$p->foto_url" :nome="$p->nome" size="36" />
                             <span class="flex min-w-0 flex-1 flex-col">
-                                <span class="truncate font-semibold">{{ $p->user->name }}</span>
+                                <span class="truncate font-semibold">{{ $p->nome }}</span>
                                 <span class="truncate text-[13px] text-[#5b6f7c]">
                                     {{ $p->apelido ? '“'.$p->apelido.'” · ' : '' }}{{ $p->cidade ?: $p->celular_formatado }}
                                 </span>
                             </span>
-                            <flux:button size="sm" icon="plus" wire:click="inscrever({{ $p->id }})" :disabled="$qtdInscritos >= $t->qtd_raias">
+                            <flux:button size="sm" icon="plus" wire:click="inscrever({{ $p->id }})" :disabled="$qtdInscritos >= $vagas">
                                 Inscrever
                             </flux:button>
                         </li>
@@ -1241,14 +1324,14 @@ new #[Title('Novo torneio')] class extends Component {
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <div class="flex flex-col gap-1">
                         <h2 class="text-lg font-bold">Inscritos no torneio</h2>
-                        <p class="text-sm text-[#5b6f7c]">Cada inscrito vai ocupar uma raia</p>
+                        <p class="text-sm text-[#5b6f7c]">{{ $t->isEquipe() ? 'Cada equipe de '.$t->pescadores_por_equipe.' ocupa uma raia' : 'Cada inscrito vai ocupar uma raia' }}</p>
                     </div>
                     <span class="rounded-full bg-[#e3f3f4] px-3 py-1.5 text-sm font-bold text-[#006b78]">
-                        {{ $qtdInscritos }} de {{ $t->qtd_raias }} raias
+                        {{ $qtdInscritos }} de {{ $vagas }} vagas
                     </span>
                 </div>
 
-                <div role="progressbar" aria-label="Raias ocupadas" aria-valuenow="{{ $qtdInscritos }}" aria-valuemin="0" aria-valuemax="{{ $t->qtd_raias }}"
+                <div role="progressbar" aria-label="Vagas ocupadas" aria-valuenow="{{ $qtdInscritos }}" aria-valuemin="0" aria-valuemax="{{ $vagas }}"
                      class="h-2 overflow-hidden rounded-full bg-[#e7eef1]">
                     <div class="h-full bg-[#008291] transition-all" style="width: {{ $percentual }}%"></div>
                 </div>
@@ -1262,16 +1345,16 @@ new #[Title('Novo torneio')] class extends Component {
                 <ul class="flex max-h-[520px] flex-col overflow-y-auto">
                     @forelse ($this->inscritos as $ins)
                         <li wire:key="insc-{{ $ins->id }}" class="flex items-center gap-3 border-b border-[#edf3f5] px-1 py-2.5 last:border-0">
-                            <x-pescador-avatar :url="$ins->pescador->foto_url" :nome="$ins->pescador->user->name" size="36" />
+                            <x-pescador-avatar :url="$ins->pescador->foto_url" :nome="$ins->pescador->nome" size="36" />
                             <span class="flex min-w-0 flex-1 flex-col">
-                                <span class="truncate font-semibold">{{ $ins->pescador->user->name }}</span>
+                                <span class="truncate font-semibold">{{ $ins->pescador->nome }}</span>
                                 @if ($ins->pescador->apelido)
                                     <span class="truncate text-[13px] font-semibold text-[#006b78]">“{{ $ins->pescador->apelido }}”</span>
                                 @endif
                             </span>
                             <button type="button" wire:click="remover({{ $ins->id }})"
                                 class="min-h-10 rounded-lg px-3 text-sm font-semibold text-[#b4441f] hover:bg-red-50"
-                                aria-label="Remover {{ $ins->pescador->user->name }}">
+                                aria-label="Remover {{ $ins->pescador->nome }}">
                                 Remover
                             </button>
                         </li>
@@ -1354,13 +1437,13 @@ new #[Title('Novo torneio')] class extends Component {
                         </div>
 
                         <ul class="flex flex-col gap-1.5">
-                            @foreach ($eq->integrantes->sortBy(fn ($i) => mb_strtolower($i->pescador->user->name)) as $ins)
+                            @foreach ($eq->integrantes->sortBy(fn ($i) => mb_strtolower($i->pescador->nome)) as $ins)
                                 <li wire:key="int-{{ $ins->id }}" class="flex min-h-9 items-center gap-2.5">
-                                    <x-pescador-avatar :url="$ins->pescador->foto_url" :nome="$ins->pescador->user->name" size="32" />
+                                    <x-pescador-avatar :url="$ins->pescador->foto_url" :nome="$ins->pescador->nome" size="32" />
                                     <span class="min-w-0 flex-1 truncate text-[15px]">{{ $ins->pescador->nome_exibicao }}</span>
                                     <button type="button" wire:click="tirarDaEquipe({{ $ins->id }})"
                                         class="flex size-9 items-center justify-center rounded-lg text-[#b4441f] hover:bg-red-50"
-                                        aria-label="Tirar {{ $ins->pescador->user->name }} da equipe">
+                                        aria-label="Tirar {{ $ins->pescador->nome }} da equipe">
                                         <flux:icon.x-mark class="size-4" />
                                     </button>
                                 </li>
@@ -1372,7 +1455,7 @@ new #[Title('Novo torneio')] class extends Component {
                                 wire:change="adicionarNaEquipe({{ $eq->id }}, $event.target.value)">
                                 <option value="">+ Adicionar integrante</option>
                                 @foreach ($this->semEquipe as $livre)
-                                    <option value="{{ $livre->id }}">{{ $livre->pescador->user->name }}</option>
+                                    <option value="{{ $livre->id }}">{{ $livre->pescador->nome }}</option>
                                 @endforeach
                             </flux:select>
                         @endif
@@ -1387,7 +1470,7 @@ new #[Title('Novo torneio')] class extends Component {
                 <div class="flex flex-wrap gap-2">
                     @foreach ($this->semEquipe as $livre)
                         <span wire:key="livre-{{ $livre->id }}" class="flex items-center gap-2 rounded-full border border-[#f3d9a4] bg-white py-1 pe-3 ps-1 text-sm">
-                            <x-pescador-avatar :url="$livre->pescador->foto_url" :nome="$livre->pescador->user->name" size="26" />
+                            <x-pescador-avatar :url="$livre->pescador->foto_url" :nome="$livre->pescador->nome" size="26" />
                             {{ $livre->pescador->nome_exibicao }}
                         </span>
                     @endforeach
@@ -1415,15 +1498,22 @@ new #[Title('Novo torneio')] class extends Component {
             $t = $this->torneio;
             $tempos = $t->tempos();
             $grade = $this->grade;
-            $nomesEquipes = $this->equipes->pluck('nome', 'id');
+            $equipe = $t->isEquipe();
+            $quem = $equipe ? 'equipe' : 'pescador';
         @endphp
 
         <section class="flex flex-col gap-4 rounded-2xl border border-[#dde8ec] bg-white p-6">
             <div class="flex flex-wrap items-end justify-between gap-4">
                 <div class="flex flex-col gap-1">
-                    <h2 class="text-lg font-bold">Raia de cada pescador em cada tempo</h2>
+                    <h2 class="text-lg font-bold">Raia de cada {{ $quem }} em cada etapa</h2>
                     <p class="text-sm text-[#5b6f7c]">
-                        {{ $t->qtd_raias }} raias · {{ $this->inscritos->count() }} pescadores · {{ $t->qtd_tempos }} tempos
+                        {{ $t->qtd_raias }} raias ·
+                        @if ($equipe)
+                            {{ $this->linhasGrade->count() }} equipes ({{ $this->inscritos->count() }} pescadores)
+                        @else
+                            {{ $this->inscritos->count() }} pescadores
+                        @endif
+                        · {{ $t->qtd_tempos }} etapas
                         @if ($this->celulasVazias > 0)
                             · <span class="font-semibold text-[#b45309]">{{ $this->celulasVazias }} pendentes</span>
                         @else
@@ -1434,7 +1524,7 @@ new #[Title('Novo torneio')] class extends Component {
                 <div class="flex flex-wrap gap-3">
                     <flux:button variant="ghost" wire:click="limparRaias" wire:confirm="Apagar todas as raias da grade?">Limpar tudo</flux:button>
                     @if ($t->qtd_tempos > 1)
-                        <flux:button wire:click="repetirTempo1" wire:confirm="Usar a raia do Tempo 1 em todos os tempos (raia fixa)?">Raia fixa (repetir Tempo 1)</flux:button>
+                        <flux:button wire:click="repetirTempo1" wire:confirm="Usar a raia da Etapa 1 em todas as etapas (raia fixa)?">Raia fixa (repetir Etapa 1)</flux:button>
                     @endif
                     @if (count($grade) === 0)
                         <flux:button variant="primary" icon="arrow-path" wire:click="sortearRaias">Sortear todos</flux:button>
@@ -1449,21 +1539,23 @@ new #[Title('Novo torneio')] class extends Component {
 
             <p class="flex items-start gap-2 rounded-xl border border-[#cfe7ea] bg-[#f2fafb] px-4 py-3 text-sm text-[#23394a]">
                 <flux:icon.information-circle class="size-5 shrink-0 text-[#008291]" />
-                Digite a raia direto na grade. Se a raia já estiver com outro pescador naquele tempo, os dois trocam automaticamente.
-                O sorteio evita que o pescador repita a mesma raia em tempos diferentes.
+                @if ($equipe)
+                    A equipe inteira pesca junta na mesma raia e troca de raia junta. Digite a raia direto na grade: se a raia já estiver com outra equipe naquela etapa, as duas trocam.
+                    O sorteio usa todas as {{ $t->qtd_raias }} raias e evita que a equipe repita a mesma raia em etapas diferentes.
+                @else
+                    Digite a raia direto na grade. Se a raia já estiver com outro pescador naquela etapa, os dois trocam automaticamente.
+                    O sorteio evita que o pescador repita a mesma raia em etapas diferentes.
+                @endif
             </p>
 
             <div class="overflow-x-auto">
                 <table class="w-full min-w-[760px] text-left text-[15px]">
                     <thead>
                         <tr class="border-b border-[#dde8ec] text-sm text-[#23394a]">
-                            <th class="py-3 pe-4 font-semibold">Pescador</th>
-                            @if ($t->isEquipe())
-                                <th class="py-3 pe-4 font-semibold">Equipe</th>
-                            @endif
+                            <th class="py-3 pe-4 font-semibold">{{ $equipe ? 'Equipe' : 'Pescador' }}</th>
                             @foreach ($tempos as $tp)
                                 <th class="py-3 pe-3 font-semibold">
-                                    Tempo {{ $tp['numero'] }}
+                                    Etapa {{ $tp['numero'] }}
                                     <span class="block font-normal text-[#5b6f7c]">{{ $tp['inicio'] }}</span>
                                 </th>
                             @endforeach
@@ -1471,37 +1563,39 @@ new #[Title('Novo torneio')] class extends Component {
                         </tr>
                     </thead>
                     <tbody>
-                        @foreach ($this->linhasGrade as $ins)
-                            <tr wire:key="linha-{{ $ins->id }}" class="border-b border-[#eef3f5] last:border-0">
+                        @foreach ($this->linhasGrade as $linha)
+                            <tr wire:key="linha-{{ $linha['id'] }}" class="border-b border-[#eef3f5] last:border-0">
                                 <td class="py-2 pe-4">
                                     <span class="flex items-center gap-2.5">
-                                        <x-pescador-avatar :url="$ins->pescador->foto_url" :nome="$ins->pescador->user->name" size="32" />
-                                        <span class="font-semibold">{{ $ins->pescador->nome_exibicao }}</span>
+                                        <x-pescador-avatar :url="$linha['foto_url']" :nome="$linha['iniciais_de']" size="32" />
+                                        <span class="flex min-w-0 flex-col leading-tight">
+                                            <span class="font-semibold">{{ $linha['nome'] }}</span>
+                                            @if ($linha['detalhe'] !== '')
+                                                <span class="text-[13px] text-[#5b6f7c]">{{ $linha['detalhe'] }}</span>
+                                            @endif
+                                        </span>
                                     </span>
                                 </td>
-                                @if ($t->isEquipe())
-                                    <td class="py-2 pe-4 text-[#4a5f6e]">{{ $nomesEquipes[$ins->equipe_id] ?? '—' }}</td>
-                                @endif
                                 @foreach ($tempos as $tp)
                                     @php
-                                        $valor = $grade[$ins->id][$tp['numero']] ?? null;
+                                        $valor = $grade[$linha['id']][$tp['numero']] ?? null;
                                     @endphp
                                     <td class="py-2 pe-3">
                                         <input
                                             type="number" inputmode="numeric" min="1" max="{{ $t->qtd_raias }}"
-                                            wire:key="cel-{{ $ins->id }}-{{ $tp['numero'] }}-{{ $valor ?? 'x' }}"
+                                            wire:key="cel-{{ $linha['id'] }}-{{ $tp['numero'] }}-{{ $valor ?? 'x' }}"
                                             value="{{ $valor }}"
                                             placeholder="—"
-                                            aria-label="Raia de {{ $ins->pescador->user->name }} no tempo {{ $tp['numero'] }}"
-                                            wire:change="definirRaia({{ $ins->id }}, {{ $tp['numero'] }}, $event.target.value)"
+                                            aria-label="Raia de {{ $linha['nome'] }} na etapa {{ $tp['numero'] }}"
+                                            wire:change="definirRaia({{ $linha['id'] }}, {{ $tp['numero'] }}, $event.target.value)"
                                             class="h-10 w-[84px] rounded-lg border px-3 text-center font-semibold outline-none focus:border-[#008291] focus:ring-[3px] focus:ring-[#008291]/20
                                                 {{ $valor ? 'border-[#c9d8de] text-[#0f2a3d]' : 'border-dashed border-[#e0a24a] bg-[#fffbf2]' }}"
                                         >
                                     </td>
                                 @endforeach
                                 <td class="py-2 text-end">
-                                    <flux:button size="sm" icon="arrow-path" wire:click="sortearPescador({{ $ins->id }})"
-                                        aria-label="Sortear raias de {{ $ins->pescador->user->name }}">
+                                    <flux:button size="sm" icon="arrow-path" wire:click="sortearDono({{ $linha['id'] }})"
+                                        aria-label="Sortear raias de {{ $linha['nome'] }}">
                                         Sortear
                                     </flux:button>
                                 </td>
@@ -1526,7 +1620,7 @@ new #[Title('Novo torneio')] class extends Component {
             $subtitulos = [
                 'peso' => 'Soma de todos os peixes',
                 'quantidade' => 'Quem pegou mais peixes',
-                'maior_peixe' => 'Um único prêmio para o maior peixe do torneio',
+                'maior_peixe' => 'Prêmio individual: vai para o pescador que pegou o peixe. Cada pescador leva no máximo uma colocação.',
             ];
         @endphp
 
@@ -1550,7 +1644,7 @@ new #[Title('Novo torneio')] class extends Component {
                     <ul class="flex flex-col gap-3">
                         @forelse ($premios[$cat] as $i => $item)
                             @php
-                                $divisao = $this->divisaoPorIntegrante($item['descricao'] ?? '');
+                                $divisao = $cat === 'maior_peixe' ? null : $this->divisaoPorIntegrante($item['descricao'] ?? '');
                             @endphp
                             <li wire:key="premio-{{ $cat }}-{{ $i }}" class="flex flex-col gap-1">
                                 <div class="grid grid-cols-[92px_minmax(0,1fr)_40px] items-center gap-2">
@@ -1576,10 +1670,32 @@ new #[Title('Novo torneio')] class extends Component {
                         @endforelse
                     </ul>
 
-                    @if ($cat !== 'maior_peixe' || count($premios[$cat]) === 0)
-                        <flux:button icon="plus" class="self-start" wire:click="adicionarPremio('{{ $cat }}')">
-                            Adicionar colocação
-                        </flux:button>
+                    <flux:button icon="plus" class="self-start" wire:click="adicionarPremio('{{ $cat }}')">
+                        Adicionar colocação
+                    </flux:button>
+
+                    @if ($cat === 'maior_peixe')
+                        <p class="text-[13px] text-[#5b6f7c]">Cada linha é uma colocação de maior peixe (1º maior, 2º maior…).</p>
+
+                        <div class="flex flex-col gap-3 border-t border-[#edf3f5] pt-4">
+                            <flux:checkbox wire:model.live="maiorPeixeForaDoPodio" label="Pódio do peso não leva maior peixe" />
+
+                            @if ($maiorPeixeForaDoPodio)
+                                <div class="flex flex-col gap-2 ps-7 text-sm text-[#23394a]">
+                                    <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                        Não premiar com maior peixe quem terminar entre os
+                                        <span class="w-20">
+                                            <flux:input wire:model.live.debounce.400ms="podioPosicoes" type="number" min="1" max="20" aria-label="Quantas posições do peso ficam fora do maior peixe" />
+                                        </span>
+                                        primeiros no peso.
+                                    </span>
+                                    <span class="text-[13px] text-[#5b6f7c]">
+                                        O prêmio passa para o maior peixe de quem ficou fora.{{ $t->isEquipe() ? ' Em equipes, conta a posição da equipe do pescador.' : '' }}
+                                    </span>
+                                    <flux:error name="podioPosicoes" />
+                                </div>
+                            @endif
+                        </div>
                     @endif
                 </section>
             @endforeach
@@ -1619,7 +1735,7 @@ new #[Title('Novo torneio')] class extends Component {
                 <span class="text-[13px] text-[#4a5f6e]">em {{ $t->qtd_raias }} raias</span>
             </div>
             <div class="flex flex-col gap-1 rounded-2xl border border-[#dde8ec] bg-white p-5">
-                <span class="text-[13px] font-semibold text-[#5b6f7c]">Tempos</span>
+                <span class="text-[13px] font-semibold text-[#5b6f7c]">Etapas</span>
                 <span class="text-2xl font-bold text-[#003457]">{{ $t->qtd_tempos }} × {{ intdiv($t->duracao_tempo_min, 60) }}h{{ $t->duracao_tempo_min % 60 ? str_pad($t->duracao_tempo_min % 60, 2, '0', STR_PAD_LEFT) : '' }}</span>
                 <span class="text-[13px] text-[#4a5f6e]">{{ max(0, $t->qtd_tempos - 1) }} troca(s) de raia</span>
             </div>

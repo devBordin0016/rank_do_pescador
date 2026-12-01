@@ -3,6 +3,8 @@
 use App\Models\Peixe;
 use App\Support\FotoQuadrada;
 use Flux\Flux;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
@@ -127,9 +129,11 @@ new #[Title('Peixes')] class extends Component {
         $peixe->nome = $this->nome;
         $peixe->ativo = $this->ativo;
 
+        $fotoNova = null;
         if ($this->foto) {
             try {
-                $peixe->foto = FotoQuadrada::salvar($this->foto, 'peixes');
+                $fotoNova = FotoQuadrada::salvar($this->foto, 'peixes');
+                $peixe->foto = $fotoNova;
             } catch (\Throwable $e) {
                 report($e);
                 $this->addError('foto', 'Não foi possível processar essa imagem. Tente outra.');
@@ -139,7 +143,19 @@ new #[Title('Peixes')] class extends Component {
             $peixe->foto = null;
         }
 
-        $peixe->save();
+        // Se a gravação falhar, a foto nova não pode ficar sobrando na pasta
+        try {
+            $peixe->save();
+        } catch (UniqueConstraintViolationException $e) {
+            FotoQuadrada::apagar($fotoNova);
+            $this->addError('nome', 'Essa espécie já está cadastrada.');
+            return;
+        } catch (QueryException $e) {
+            FotoQuadrada::apagar($fotoNova);
+            report($e);
+            Flux::toast(variant: 'danger', text: 'Não foi possível salvar agora. Tente de novo.');
+            return;
+        }
 
         // Apaga o arquivo antigo se a foto foi trocada ou removida
         if ($fotoAntiga && $fotoAntiga !== $peixe->foto) {

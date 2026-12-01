@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Concerns\InvalidaRanking;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -18,6 +19,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable(['torneio_id', 'categoria', 'colocacao', 'descricao'])]
 class TorneioPremio extends Model
 {
+    use InvalidaRanking;
+
     protected $table = 'torneio_premios';
 
     public const CATEGORIAS = [

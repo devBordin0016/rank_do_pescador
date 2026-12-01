@@ -4,7 +4,9 @@
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-[#f4f8f9] text-[#0f2a3d] antialiased">
-        @php($usuario = auth()->user())
+        @php
+            $usuario = auth()->user();
+        @endphp
 
         <flux:sidebar sticky collapsible class="border-e border-[#dde8ec] bg-white">
             <flux:sidebar.header>
@@ -49,7 +51,7 @@
                     <flux:sidebar.item icon="scale" :href="route('pesagem.index')" :current="request()->routeIs('pesagem.*')" wire:navigate>
                         Pesagem
                     </flux:sidebar.item>
-                    <flux:sidebar.item icon="tv" :href="route('tv.index')" :current="request()->routeIs('tv.*')" wire:navigate>
+                    <flux:sidebar.item icon="tv" :href="route('tv.index')" :current="request()->routeIs('tv.*')" target="_blank">
                         Tela da TV
                     </flux:sidebar.item>
                 </flux:sidebar.group>
@@ -57,13 +59,7 @@
                 {{-- Relatórios: somente administrador --}}
                 @if ($usuario->isAdmin())
                     <flux:sidebar.group heading="Relatórios" class="grid">
-                        <flux:sidebar.item icon="chart-bar" :href="route('relatorios.ranking')" :current="request()->routeIs('relatorios.ranking')" wire:navigate>
-                            Ranking
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="calendar-days" :href="route('relatorios.capturas')" :current="request()->routeIs('relatorios.capturas')" wire:navigate>
-                            Capturas por período
-                        </flux:sidebar.item>
-                        <flux:sidebar.item icon="archive-box" :href="route('relatorios.campeonatos')" :current="request()->routeIs('relatorios.campeonatos')" wire:navigate>
+                        <flux:sidebar.item icon="archive-box" :href="route('relatorios.campeonatos')" :current="request()->routeIs('relatorios.campeonato*')" wire:navigate>
                             Campeonatos
                         </flux:sidebar.item>
                     </flux:sidebar.group>

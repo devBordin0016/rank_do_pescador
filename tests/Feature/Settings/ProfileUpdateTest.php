@@ -43,33 +43,28 @@ test('email verification status is unchanged when email address is unchanged', f
     expect($user->refresh()->email_verified_at)->not->toBeNull();
 });
 
-test('user can delete their account', function () {
-    $user = User::factory()->create();
+test('profile page shows the access profile and no option to delete the account', function () {
+    $this->actingAs(User::factory()->admin()->create());
 
-    $this->actingAs($user);
-
-    $response = Livewire::test('pages::settings.delete-user-modal')
-        ->set('password', 'password')
-        ->call('deleteUser');
-
-    $response
-        ->assertHasNoErrors()
-        ->assertRedirect('/');
-
-    expect($user->fresh())->toBeNull();
-    expect(auth()->check())->toBeFalse();
+    $this->get(route('profile.edit'))
+        ->assertOk()
+        ->assertSee('Administrador')
+        ->assertDontSee('Excluir conta')
+        ->assertDontSee('Delete account');
 });
 
-test('correct password must be provided to delete account', function () {
-    $user = User::factory()->create();
+test('appearance settings page no longer exists', function () {
+    $this->actingAs(User::factory()->create());
 
-    $this->actingAs($user);
+    $this->get('/settings/appearance')->assertNotFound();
+});
 
-    $response = Livewire::test('pages::settings.delete-user-modal')
-        ->set('password', 'wrong-password')
-        ->call('deleteUser');
+test('email already used by another user is rejected with a message in portuguese', function () {
+    User::factory()->create(['email' => 'outro@pesqueiro.com']);
+    $this->actingAs(User::factory()->create());
 
-    $response->assertHasErrors(['password']);
-
-    expect($user->fresh())->not->toBeNull();
+    Livewire::test('pages::settings.profile')
+        ->set('email', 'outro@pesqueiro.com')
+        ->call('updateProfileInformation')
+        ->assertHasErrors(['email' => 'Esse e-mail já é usado por outro usuário.']);
 });

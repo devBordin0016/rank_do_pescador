@@ -8,7 +8,7 @@
             </div>
 
             @if (auth()->user()->isAdmin())
-                <flux:button variant="primary" icon="plus" :href="route('torneios.index')" wire:navigate>
+                <flux:button variant="primary" icon="plus" :href="route('torneios.novo')" wire:navigate>
                     Novo torneio
                 </flux:button>
             @endif

@@ -142,8 +142,7 @@ return [
     |
     */
 
-    'features' => [
-        Features::resetPasswords(),
-    ],
+    // Sem recursos extras: quem esquecer a senha pede ao administrador.
+    'features' => [],
 
 ];

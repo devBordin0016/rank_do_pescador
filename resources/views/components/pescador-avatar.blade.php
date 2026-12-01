@@ -1,6 +1,6 @@
 {{--
     Foto redonda do pescador, ou as iniciais quando não houver foto.
-    Uso: <x-pescador-avatar :url="$p->foto_url" :nome="$p->user->name" :inativo="! $p->user->ativo" size="48" />
+    Uso: <x-pescador-avatar :url="$p->foto_url" :nome="$p->nome" :inativo="! $p->ativo" size="48" />
 --}}
 @props([
     'url' => null,

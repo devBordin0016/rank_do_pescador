@@ -4,31 +4,18 @@ use App\Concerns\PasswordValidationRules;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
-use Laravel\Fortify\Actions\DisableTwoFactorAuthentication;
-use Laravel\Fortify\Features;
-use Laravel\Fortify\Fortify;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
-new #[Title('Security settings')] class extends Component {
+new #[Title('Senha')] class extends Component {
     use PasswordValidationRules;
 
     public string $current_password = '';
     public string $password = '';
     public string $password_confirmation = '';
 
-
-
     /**
-     * Mount the component.
-     */
-    public function mount(DisableTwoFactorAuthentication $disableTwoFactorAuthentication): void
-    {
-
-    }
-
-    /**
-     * Update the password for the currently authenticated user.
+     * Troca a senha do próprio usuário (pede a senha atual).
      */
     public function updatePassword(): void
     {
@@ -36,6 +23,12 @@ new #[Title('Security settings')] class extends Component {
             $validated = $this->validate([
                 'current_password' => $this->currentPasswordRules(),
                 'password' => $this->passwordRules(),
+            ], [
+                'current_password.required' => 'Informe a sua senha atual.',
+                'current_password.current_password' => 'A senha atual está incorreta.',
+                'password.required' => 'Informe a nova senha.',
+                'password.min' => 'A nova senha precisa ter pelo menos 8 caracteres.',
+                'password.confirmed' => 'A confirmação não confere com a nova senha.',
             ]);
         } catch (ValidationException $e) {
             $this->reset('current_password', 'password', 'password_confirmation');
@@ -49,22 +42,18 @@ new #[Title('Security settings')] class extends Component {
 
         $this->reset('current_password', 'password', 'password_confirmation');
 
-        Flux::toast(variant: 'success', text: __('Password updated.'));
+        Flux::toast(variant: 'success', text: 'Senha alterada.');
     }
-
-
 }; ?>
 
-<section class="w-full">
+<section class="flex flex-col gap-7">
     @include('partials.settings-heading')
 
-    <flux:heading level="2" class="sr-only">{{ __('Security settings') }}</flux:heading>
-
-    <x-pages::settings.layout :heading="__('Update password')" :subheading="__('Ensure your account is using a long, random password to stay secure')">
-        <form method="POST" wire:submit="updatePassword" class="mt-6 space-y-6">
+    <x-pages::settings.layout heading="Senha" subheading="Troque a senha que você usa para entrar no sistema">
+        <form method="POST" wire:submit="updatePassword" class="flex flex-col gap-5">
             <flux:input
                 wire:model="current_password"
-                :label="__('Current password')"
+                label="Senha atual"
                 type="password"
                 required
                 autocomplete="current-password"
@@ -72,31 +61,27 @@ new #[Title('Security settings')] class extends Component {
             />
             <flux:input
                 wire:model="password"
-                :label="__('New password')"
+                label="Nova senha"
+                description="Mínimo de 8 caracteres."
                 type="password"
                 required
                 autocomplete="new-password"
-                passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}"
                 viewable
             />
             <flux:input
                 wire:model="password_confirmation"
-                :label="__('Confirm password')"
+                label="Confirmar nova senha"
                 type="password"
                 required
                 autocomplete="new-password"
-                passwordrules="{{ \Illuminate\Validation\Rules\Password::defaults()->toPasswordRulesString() }}"
                 viewable
             />
 
-            <div class="flex items-center gap-4">
+            <div class="flex justify-end">
                 <flux:button variant="primary" type="submit" data-test="update-password-button">
-                    {{ __('Save') }}
+                    Salvar nova senha
                 </flux:button>
             </div>
         </form>
-
-
     </x-pages::settings.layout>
-
 </section>

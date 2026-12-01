@@ -3,34 +3,38 @@
 use App\Concerns\ProfileValidationRules;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Session;
-use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
-new #[Title('Profile settings')] class extends Component {
+new #[Title('Meu perfil')] class extends Component {
     use ProfileValidationRules;
 
     public string $name = '';
     public string $email = '';
 
-    /**
-     * Mount the component.
-     */
     public function mount(): void
     {
         $this->name = Auth::user()->name;
-        $this->email = Auth::user()->email;
+        $this->email = (string) Auth::user()->email;
     }
 
     /**
-     * Update the profile information for the currently authenticated user.
+     * Atualiza o nome e o e-mail do próprio usuário.
      */
     public function updateProfileInformation(): void
     {
         $user = Auth::user();
 
-        $validated = $this->validate($this->profileRules($user->id));
+        $this->name = trim(preg_replace('/\s+/', ' ', $this->name));
+        $this->email = mb_strtolower(trim($this->email));
+
+        $validated = $this->validate($this->profileRules($user->id), [
+            'name.required' => 'Informe o seu nome.',
+            'name.max' => 'O nome pode ter no máximo 255 caracteres.',
+            'email.required' => 'Informe o seu e-mail. Ele é o seu login.',
+            'email.email' => 'E-mail inválido.',
+            'email.unique' => 'Esse e-mail já é usado por outro usuário.',
+        ]);
 
         $user->fill($validated);
 
@@ -40,35 +44,30 @@ new #[Title('Profile settings')] class extends Component {
 
         $user->save();
 
-        Flux::toast(variant: 'success', text: __('Profile updated.'));
+        Flux::toast(variant: 'success', text: 'Perfil atualizado.');
     }
-
 }; ?>
 
-<section class="w-full">
+<section class="flex flex-col gap-7">
     @include('partials.settings-heading')
 
-    <flux:heading level="2" class="sr-only">{{ __('Profile settings') }}</flux:heading>
-
-    <x-pages::settings.layout :heading="__('Profile')" :subheading="__('Update your name and email address')">
-        <form wire:submit="updateProfileInformation" class="my-6 w-full space-y-6">
-            <flux:input wire:model="name" :label="__('Name')" type="text" required autofocus autocomplete="name" />
-
-            <div>
-                <flux:input wire:model="email" :label="__('Email')" type="email" required autocomplete="email" />
-
+    <x-pages::settings.layout heading="Meu perfil" subheading="Seu nome e o e-mail que você usa para entrar no sistema">
+        <form wire:submit="updateProfileInformation" class="flex flex-col gap-5">
+            <div class="flex items-center gap-2 text-sm text-[#4a5f6e]">
+                Perfil de acesso:
+                <flux:badge size="sm" :color="auth()->user()->isAdmin() ? 'blue' : 'zinc'">{{ auth()->user()->perfil->label() }}</flux:badge>
             </div>
 
-            <div class="flex items-center gap-4">
-                <div class="flex items-center justify-end">
-                    <flux:button variant="primary" type="submit" class="w-full" data-test="update-profile-button">
-                        {{ __('Save') }}
-                    </flux:button>
-                </div>
+            <flux:input wire:model="name" label="Nome" type="text" required autofocus autocomplete="name" />
 
+            <flux:input wire:model="email" label="E-mail" type="email" required autocomplete="email"
+                description="Se trocar o e-mail, use o novo no próximo login." />
+
+            <div class="flex justify-end">
+                <flux:button variant="primary" type="submit" data-test="update-profile-button">
+                    Salvar
+                </flux:button>
             </div>
         </form>
-
-            <livewire:pages::settings.delete-user-form />
     </x-pages::settings.layout>
 </section>

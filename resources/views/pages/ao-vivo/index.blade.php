@@ -306,6 +306,8 @@ new #[Layout('layouts::pescador')] #[Title('Ranking ao vivo')] class extends Com
                 $linhas = $ranking[$aba];
                 $campo = $porQtd ? 'qtd' : 'peso_g';
                 $maximo = max(1, $linhas[0][$campo] ?? 0);
+                // Barras de cada integrante: proporcionais ao maior valor individual do torneio
+                $maximoIndividual = max(1, (int) collect($linhas)->flatMap(fn ($l) => array_column($l['integrantes'], $campo))->max());
             @endphp
 
             @if (count($linhas) === 0)
@@ -330,6 +332,53 @@ new #[Layout('layouts::pescador')] #[Title('Ranking ao vivo')] class extends Com
                                 $diferenca = '−'.($porQtd ? $acima - $valor : $this->kg($acima - $valor)).' do '.($pos - 1).'º';
                             }
                         @endphp
+                        @if ($torneio->isEquipe())
+                            {{-- Equipe: cabeçalho com posição e total, e um card colado para cada integrante --}}
+                            <li wire:key="equipe-{{ $aba }}-{{ $l['chave'] }}" class="rk-equipe {{ $pos <= 3 && $valor > 0 ? 'rk-top-'.$pos : '' }}">
+                                <div class="rk-equipe-cab">
+                                    <span class="rk-medalha {{ $pos <= 3 && $valor > 0 ? 'rk-medalha-'.$pos : '' }}">{{ $pos }}</span>
+                                    @if ($antes && $mudou > 0)
+                                        <span class="rk-seta rk-sobe" title="Subiu {{ $mudou }}">▲{{ $mudou }}</span>
+                                    @elseif ($antes && $mudou < 0)
+                                        <span class="rk-seta rk-desce" title="Desceu {{ -$mudou }}">▼{{ -$mudou }}</span>
+                                    @endif
+                                    <span class="rk-equipe-nome">{{ $l['nome'] }}</span>
+                                    <span class="rk-equipe-total">
+                                        <span class="rk-num">
+                                            @if ($porQtd)
+                                                {{ $valor }} <span>{{ $valor === 1 ? 'peixe' : 'peixes' }}</span>
+                                            @else
+                                                {{ $this->kg($valor) }} <span>kg</span>
+                                            @endif
+                                        </span>
+                                        <span class="rk-dif">{{ $diferenca }}</span>
+                                    </span>
+                                </div>
+                                @foreach ($l['integrantes'] as $m)
+                                    <div class="rk-membro" wire:key="membro-{{ $aba }}-{{ $m['chave'] }}">
+                                        <div class="rk-avatar" aria-hidden="true">
+                                            @if ($m['foto_url'])
+                                                <img src="{{ $m['foto_url'] }}" alt="" />
+                                            @else
+                                                {{ $this->iniciais($m['iniciais_de']) }}
+                                            @endif
+                                        </div>
+                                        <div class="rk-miolo">
+                                            <span class="rk-nome">{{ $m['nome'] }}</span>
+                                            <div class="rk-trilho"><div class="rk-barra" style="width: {{ $m[$campo] > 0 ? max(3, round($m[$campo] / $maximoIndividual * 100)) : 0 }}%"></div></div>
+                                        </div>
+                                        <span class="rk-membro-valor">
+                                            @if ($porQtd)
+                                                {{ $m['qtd'] }} <span>{{ $m['qtd'] === 1 ? 'peixe' : 'peixes' }}</span>
+                                            @else
+                                                {{ $this->kg($m['peso_g']) }} <span>kg</span>
+                                            @endif
+                                        </span>
+                                    </div>
+                                @endforeach
+                            </li>
+                            @continue
+                        @endif
                         <li wire:key="linha-{{ $aba }}-{{ $l['chave'] }}" class="rk-item {{ $pos <= 3 && $valor > 0 ? 'rk-top-'.$pos : '' }}">
                             <div class="rk-posicao">
                                 <span class="rk-medalha {{ $pos <= 3 && $valor > 0 ? 'rk-medalha-'.$pos : '' }}">{{ $pos }}</span>

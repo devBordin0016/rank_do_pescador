@@ -4,6 +4,9 @@
         @include('partials.head')
     </head>
     <body class="min-h-screen bg-[#f4f8f9] text-[#0f2a3d] antialiased">
+        {{-- Barrinha de carregamento (ligada em resources/js/app.js) --}}
+        <div class="barra-carregando" role="progressbar" aria-label="Carregando"></div>
+
         @php
             $usuario = auth()->user();
         @endphp

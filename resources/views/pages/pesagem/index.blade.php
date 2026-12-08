@@ -28,6 +28,15 @@ new #[Title('Pesagem')] class extends Component {
     public ?int $peixeId = null;
     public string $peso = '';
 
+    /**
+     * Mesmo pescador + mesmo peixe + mesmo peso dentro deste tempo = provável clique repetido.
+     * Não é uma espera: pesagens diferentes são registradas na hora.
+     */
+    public const SEGUNDOS_REPETIDO = 30;
+
+    /** Aviso de pesagem repetida, esperando o operador confirmar ou desistir */
+    public ?string $avisoRepetido = null;
+
     // ---- Corrigir / cancelar ----
     public ?int $editCapturaId = null;
     public ?int $editPeixeId = null;
@@ -85,7 +94,7 @@ new #[Title('Pesagem')] class extends Component {
         $this->torneioId = $atual?->id;
         $this->trocouTorneio = true;
         $this->reset([
-            'busca', 'inscricaoId', 'equipeRaiaId', 'peixeId', 'peso',
+            'busca', 'inscricaoId', 'equipeRaiaId', 'peixeId', 'peso', 'avisoRepetido',
             'editCapturaId', 'editPeixeId', 'editPeso', 'motivo',
             'ocInscricaoId', 'ajusteInicio', 'ajusteTermino',
         ]);
@@ -253,18 +262,16 @@ new #[Title('Pesagem')] class extends Component {
         return Peixe::ativos()->orderBy('nome')->get();
     }
 
-    #[Computed]
-    public function pesoGramas(): ?int
-    {
-        return Peso::paraGramas($this->peso);
-    }
-
     // =====================================================================
     // Registrar
     // =====================================================================
 
-    public function registrar(): void
+    /**
+     * @param  bool  $mesmoAssim  o operador confirmou que é outro peixe igual (não um clique repetido)
+     */
+    public function registrar(bool $mesmoAssim = false): void
     {
+        $this->avisoRepetido = null;
         $t = $this->torneioAtivo();
 
         if (! $t->tempo_atual) {
@@ -299,15 +306,41 @@ new #[Title('Pesagem')] class extends Component {
 
         $raia = (new DistribuicaoRaias($t))->raiaDoPescador($ins, $t->tempo_atual);
 
-        TorneioCaptura::create([
-            'torneio_id' => $t->id,
-            'inscricao_id' => $ins->id,
-            'peixe_id' => $peixe->id,
-            'peso_gramas' => $gramas,
-            'tempo' => $t->tempo_atual,
-            'raia' => $raia,
-            'registrado_por' => auth()->id(),
-        ]);
+        // Trava o pescador enquanto confere e grava: dois envios iguais ao mesmo tempo
+        // (internet lenta, toque duplo) passam um de cada vez e o segundo é barrado
+        $repetida = DB::transaction(function () use ($t, $ins, $peixe, $gramas, $raia, $mesmoAssim) {
+            TorneioInscricao::whereKey($ins->id)->lockForUpdate()->first();
+
+            $repetida = $mesmoAssim ? null : TorneioCaptura::validas()
+                ->where('inscricao_id', $ins->id)
+                ->where('peixe_id', $peixe->id)
+                ->where('peso_gramas', $gramas)
+                ->where('created_at', '>=', now()->subSeconds(self::SEGUNDOS_REPETIDO))
+                ->latest('id')
+                ->first();
+
+            if (! $repetida) {
+                TorneioCaptura::create([
+                    'torneio_id' => $t->id,
+                    'inscricao_id' => $ins->id,
+                    'peixe_id' => $peixe->id,
+                    'peso_gramas' => $gramas,
+                    'tempo' => $t->tempo_atual,
+                    'raia' => $raia,
+                    'registrado_por' => auth()->id(),
+                ]);
+            }
+
+            return $repetida;
+        });
+
+        if ($repetida) {
+            $this->avisoRepetido = 'Este peixe já foi registrado às '.$repetida->created_at->format('H:i:s')
+                .': '.Peso::formatar($gramas)." de {$peixe->nome} para {$ins->pescador->nome_exibicao}."
+                .' Se for outro peixe igual, confirme abaixo.';
+
+            return;
+        }
 
         Flux::toast(variant: 'success', text: 'Registrado: '.Peso::formatar($gramas)." de {$peixe->nome} para {$ins->pescador->nome_exibicao}".($raia ? " (raia {$raia})" : '').'.');
 
@@ -645,7 +678,6 @@ new #[Title('Pesagem')] class extends Component {
             $proxima = $t->proximaEtapa();
             $fimIso = $t->fimEtapaAtual()?->toIso8601String();
             $sel = $this->selecionado;
-            $gramas = $this->pesoGramas;
         @endphp
 
         {{-- Cabeçalho do torneio + relógio das etapas --}}
@@ -759,10 +791,15 @@ new #[Title('Pesagem')] class extends Component {
                 {{-- 1. Pescador --}}
                 <div class="flex flex-col gap-2">
                     <label for="busca" class="text-sm font-bold">1. Pescador</label>
-                    <input id="busca" x-ref="busca" type="text" autocomplete="off" autofocus
-                        wire:model.live.debounce.250ms="busca"
-                        placeholder="Nº da raia (ex.: 19) ou nome"
-                        class="h-14 rounded-xl border border-[#c9d8de] px-4 text-[22px] font-bold outline-none focus:border-[#008291] focus:ring-[3px] focus:ring-[#008291]/20">
+                    <div class="relative">
+                        <input id="busca" x-ref="busca" type="text" autocomplete="off" autofocus
+                            wire:model.live.debounce.250ms="busca"
+                            placeholder="Nº da raia (ex.: 19) ou nome"
+                            class="h-14 w-full rounded-xl border border-[#c9d8de] px-4 pe-12 text-[22px] font-bold outline-none focus:border-[#008291] focus:ring-[3px] focus:ring-[#008291]/20">
+                        {{-- Rodinha enquanto procura o pescador --}}
+                        <flux:icon.loading wire:loading.delay wire:target="busca, selecionar, trocarPescador"
+                            class="pointer-events-none absolute end-4 top-1/2 size-6 -translate-y-1/2 text-[#008291]" />
+                    </div>
                     <flux:error name="busca" />
 
                     @if ($sel)
@@ -794,9 +831,11 @@ new #[Title('Pesagem')] class extends Component {
                             <div class="grid gap-2 sm:grid-cols-2">
                                 @foreach ($this->integrantesDaRaia as $integrante)
                                     <button type="button" wire:key="int-{{ $integrante->id }}" wire:click="selecionar({{ $integrante->id }})"
-                                        class="flex min-h-14 items-center gap-3 rounded-xl border border-[#c9d8de] bg-white px-3 py-2 text-left font-semibold hover:border-[#008291]">
+                                        wire:loading.attr="disabled" wire:target="selecionar"
+                                        class="flex min-h-14 items-center gap-3 rounded-xl border border-[#c9d8de] bg-white px-3 py-2 text-left font-semibold hover:border-[#008291] disabled:opacity-60 data-loading:border-2 data-loading:border-[#008291] data-loading:bg-[#f2fafb] data-loading:opacity-100">
                                         <x-pescador-avatar :url="$integrante->pescador->foto_url" :nome="$integrante->pescador->nome" size="36" />
                                         <span class="min-w-0 flex-1 truncate text-[16px]">{{ $integrante->pescador->nome_exibicao }}</span>
+                                        <flux:icon.loading wire:loading wire:target="selecionar({{ $integrante->id }})" class="size-5 text-[#008291]" />
                                     </button>
                                 @endforeach
                             </div>
@@ -806,10 +845,12 @@ new #[Title('Pesagem')] class extends Component {
                             @foreach ($this->sugestoes as $s)
                                 <li wire:key="sug-{{ $s->id }}">
                                     <button type="button" wire:click="selecionar({{ $s->id }})"
-                                        class="flex min-h-12 w-full items-center gap-3 border-b border-[#edf3f5] px-3 py-2 text-left hover:bg-[#f2fafb]">
+                                        wire:loading.attr="disabled" wire:target="selecionar"
+                                        class="flex min-h-12 w-full items-center gap-3 border-b border-[#edf3f5] px-3 py-2 text-left hover:bg-[#f2fafb] disabled:opacity-60 data-loading:bg-[#e3f3f4] data-loading:opacity-100">
                                         <x-pescador-avatar :url="$s->pescador->foto_url" :nome="$s->pescador->nome" size="32" />
                                         <span class="flex-1 font-semibold">{{ $s->pescador->nome }}</span>
                                         <span class="text-sm text-[#5b6f7c]">{{ $s->equipe?->nome }}</span>
+                                        <flux:icon.loading wire:loading wire:target="selecionar({{ $s->id }})" class="size-5 text-[#008291]" />
                                     </button>
                                 </li>
                             @endforeach
@@ -824,12 +865,13 @@ new #[Title('Pesagem')] class extends Component {
                 {{-- 2. Espécie --}}
                 <div class="flex flex-col gap-2">
                     <span class="text-sm font-bold">2. Espécie</span>
+                    {{-- O peixe fica marcado na hora do toque (sem esperar o servidor); vai junto no Registrar --}}
                     <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                         @foreach ($this->peixes as $px)
-                            <button type="button" wire:key="px-{{ $px->id }}" wire:click="$set('peixeId', {{ $px->id }})"
-                                aria-pressed="{{ $peixeId === $px->id ? 'true' : 'false' }}"
-                                class="flex min-h-[100px] flex-col items-center justify-center gap-1.5 rounded-2xl p-2.5 text-sm font-semibold
-                                    {{ $peixeId === $px->id ? 'border-2 border-[#008291] bg-[#f2fafb]' : 'border border-[#dde8ec] bg-white hover:bg-[#f8fbfc]' }}">
+                            <button type="button" wire:key="px-{{ $px->id }}" x-on:click="$wire.peixeId = {{ $px->id }}"
+                                x-bind:aria-pressed="$wire.peixeId === {{ $px->id }} ? 'true' : 'false'"
+                                x-bind:class="$wire.peixeId === {{ $px->id }} ? 'border-2 border-[#008291] bg-[#f2fafb]' : 'border border-[#dde8ec] bg-white hover:bg-[#f8fbfc]'"
+                                class="flex min-h-[100px] flex-col items-center justify-center gap-1.5 rounded-2xl p-2.5 text-sm font-semibold">
                                 <x-peixe-foto :url="$px->foto_url" :nome="$px->nome" size="56" />
                                 <span class="text-center leading-tight">{{ $px->nome }}</span>
                             </button>
@@ -842,8 +884,9 @@ new #[Title('Pesagem')] class extends Component {
                 <div class="flex flex-col gap-2">
                     <label for="peso" class="text-sm font-bold">3. Peso</label>
                     <div class="flex items-center gap-2.5">
+                        {{-- Não envia a cada tecla: o peso vai junto no Registrar (bem mais leve em internet ruim) --}}
                         <input id="peso" type="text" inputmode="decimal" autocomplete="off"
-                            wire:model.live.debounce.200ms="peso" placeholder="0,000"
+                            wire:model="peso" placeholder="0,000"
                             class="h-16 flex-1 rounded-xl border border-[#c9d8de] px-4 text-right text-[34px] font-bold tabular-nums outline-none focus:border-[#008291] focus:ring-[3px] focus:ring-[#008291]/20">
                         <span class="text-2xl font-bold text-[#4a5f6e]">kg</span>
                     </div>
@@ -851,14 +894,38 @@ new #[Title('Pesagem')] class extends Component {
                     <flux:error name="peso" />
                 </div>
 
+                {{-- Pesagem repetida: o mesmo peixe acabou de ser registrado (provável toque duplo) --}}
+                @if ($avisoRepetido)
+                    <div class="flex flex-col gap-3 rounded-xl border-2 border-[#f3d9a4] bg-[#fff7e6] p-4 text-[#7a4b00]" role="alert">
+                        <p class="flex items-start gap-2 text-[15px] font-semibold">
+                            <flux:icon.exclamation-triangle class="size-5 shrink-0" />
+                            {{ $avisoRepetido }}
+                        </p>
+                        <div class="flex flex-wrap gap-2">
+                            <button type="button" wire:click="registrar(true)" wire:loading.attr="disabled" wire:target="registrar"
+                                class="flex min-h-11 items-center gap-2 rounded-lg bg-[#b45309] px-4 font-bold text-white disabled:opacity-60">
+                                <flux:icon.loading wire:loading wire:target="registrar" class="size-5" />
+                                É outro peixe, registrar mesmo assim
+                            </button>
+                            <button type="button" wire:click="$set('avisoRepetido', null)"
+                                class="min-h-11 rounded-lg border border-[#d9b56b] bg-white px-4 font-semibold">
+                                Não, foi repetido
+                            </button>
+                        </div>
+                    </div>
+                @endif
+
+                {{-- Enquanto registra: rodinha, texto "Registrando..." e botão travado (libera assim que o servidor responde) --}}
                 <button type="submit" wire:loading.attr="disabled" wire:target="registrar"
                     class="flex min-h-[60px] items-center justify-center gap-2.5 rounded-xl bg-[#008291] px-4 text-[19px] font-bold text-white hover:bg-[#006b78] disabled:opacity-60">
-                    <flux:icon.check class="size-6" />
-                    @if ($sel && $gramas)
-                        Registrar {{ \App\Support\Peso::formatar($gramas) }} para {{ $sel['ins']->pescador->nome_exibicao }}
-                    @else
-                        Registrar pesagem
-                    @endif
+                    <span wire:loading.remove wire:target="registrar" class="flex items-center gap-2.5">
+                        <flux:icon.check class="size-6" />
+                        <span x-text="$wire.peso && @js($sel !== null) ? 'Registrar ' + $wire.peso + ' kg para ' + @js($sel ? $sel['ins']->pescador->nome_exibicao : '') : 'Registrar pesagem'">Registrar pesagem</span>
+                    </span>
+                    <span wire:loading wire:target="registrar" class="flex items-center gap-2.5">
+                        <flux:icon.loading class="size-6" />
+                        Registrando... aguarde
+                    </span>
                 </button>
             </form>
 

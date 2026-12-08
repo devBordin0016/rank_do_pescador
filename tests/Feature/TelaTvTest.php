@@ -95,6 +95,46 @@ it('shows the photo of whoever caught the biggest fish, or their initials when t
     get(route('tv.index'))->assertSeeInOrder(['Maior peixe até agora', 'Ana Ribeiro', 'AR']);
 });
 
+it('shows how much was caught in each stage and in the whole torneio, leaving out cancelled fish and withdrawals', function () {
+    $torneio = Torneio::factory()->emAndamento()->create(['qtd_tempos' => 3, 'tempo_atual' => 2]);
+    $ana = inscreverNaTv($torneio, 'Ana Ribeiro');
+    $beto = inscreverNaTv($torneio, 'Beto Souza');
+    registrarPeixe($ana, 3000, etapa: 1);
+    registrarPeixe($ana, 2500, etapa: 2);
+    registrarPeixe($ana, 9000, etapa: 2)->update(['cancelada_em' => now()]);
+    registrarPeixe($beto, 4000, etapa: 1);
+    $beto->desistir(null);
+
+    get(route('tv.index'))->assertSeeInOrder([
+        'Total do torneio',
+        'Etapa 1', '3,000', '1',
+        'Etapa 2', '2,500', '1',
+        'Etapa 3', '—', '—',
+        'Total geral', '5,500', '2',
+    ]);
+});
+
+it('shows each team member in their own card under the team, with their own weight', function () {
+    $torneio = Torneio::factory()->emAndamento()->emEquipes(2)->create();
+    [$equipe] = criarEquipesNoTorneio($torneio, 1);
+    [$primeiro, $segundo] = $equipe->integrantes()->with('pescador')->orderBy('id')->get();
+    registrarPeixe($primeiro, 4000);
+    registrarPeixe($segundo, 1500);
+
+    get(route('tv.index'))->assertSeeInOrder([
+        'Equipe 1', '5,500',
+        $primeiro->pescador->nome_exibicao, '4,000',
+        $segundo->pescador->nome_exibicao, '1,500',
+    ]);
+});
+
+it('fits fewer teams per page than single anglers, since each team takes more room', function () {
+    $torneio = Torneio::factory()->emAndamento()->emEquipes(2)->create();
+    criarEquipesNoTorneio($torneio, 12);
+
+    get(route('tv.index'))->assertSee('de 2');
+});
+
 it('splits a big field into pages that change on their own', function () {
     $torneio = Torneio::factory()->emAndamento()->create();
     foreach (range(1, 25) as $n) {

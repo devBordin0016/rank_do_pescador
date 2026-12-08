@@ -64,6 +64,38 @@ class Ranking
         return array_column(self::obter($torneio, $etapaBase - 1)['peso'], 'posicao', 'chave');
     }
 
+    /**
+     * Quanto saiu do lago: peso e quantidade de peixes de cada etapa e do torneio todo.
+     * Mesma regra do ranking de agora: não conta pesagem cancelada nem peixe de quem desistiu.
+     *
+     * @return array{etapas: array<int, array{peso_g:int, qtd:int}>, peso_g:int, qtd:int}
+     */
+    public static function totaisPorEtapa(Torneio $torneio): array
+    {
+        $porEtapa = TorneioCaptura::query()
+            ->validas()
+            ->where('torneio_id', $torneio->id)
+            ->whereHas('inscricao', fn ($q) => $q->where('situacao', 'ativo'))
+            ->selectRaw('tempo, sum(peso_gramas) as peso_g, count(*) as qtd')
+            ->groupBy('tempo')
+            ->get()
+            ->keyBy('tempo');
+
+        $etapas = [];
+        for ($n = 1; $n <= $torneio->qtd_tempos; $n++) {
+            $etapas[$n] = [
+                'peso_g' => (int) ($porEtapa[$n]->peso_g ?? 0),
+                'qtd' => (int) ($porEtapa[$n]->qtd ?? 0),
+            ];
+        }
+
+        return [
+            'etapas' => $etapas,
+            'peso_g' => array_sum(array_column($etapas, 'peso_g')),
+            'qtd' => array_sum(array_column($etapas, 'qtd')),
+        ];
+    }
+
     /** Descarta os rankings guardados deste torneio (todas as etapas) */
     public static function invalidar(?int $torneioId): void
     {
@@ -154,7 +186,10 @@ class Ranking
                     $linha['qtd'] += $tot['qtd'];
                     $linha['maior_g'] = max($linha['maior_g'], $tot['maior_g']);
                     $linha['integrantes'][] = [
+                        'chave' => 'i'.$ins->id,
                         'nome' => $ins->pescador->nome_exibicao,
+                        'foto_url' => $ins->pescador->foto_url,
+                        'iniciais_de' => $ins->pescador->nome,
                         'peso_g' => $tot['peso_g'],
                         'qtd' => $tot['qtd'],
                     ];

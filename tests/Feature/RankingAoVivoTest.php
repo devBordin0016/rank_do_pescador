@@ -1,5 +1,6 @@
 <?php
 
+use App\Enums\Modalidade;
 use App\Enums\StatusTorneio;
 use App\Models\Pescador;
 use App\Models\Torneio;
@@ -129,6 +130,26 @@ it('marks the biggest fish prizes and who is left out for being on the podium', 
         ->html();
 
     expect($html)->toMatch('/Ana Ribeiro.*no pódio.*Beto Souza.*1º prêmio/s');
+});
+
+it('shows each team member with their own weight and fish count under the team', function () {
+    $torneio = torneioComLink(['modalidade' => Modalidade::Equipe, 'pescadores_por_equipe' => 2]);
+    [$equipe] = criarEquipesNoTorneio($torneio, 1);
+    [$primeiro, $segundo] = $equipe->integrantes()->with('pescador')->orderBy('id')->get();
+    registrarPeixe($primeiro, 4000);
+    registrarPeixe($primeiro, 1000);
+    registrarPeixe($segundo, 1500);
+
+    $tela = Livewire::test('pages::ao-vivo.index', ['codigo' => 'codigo-de-teste']);
+
+    $tela->assertSeeInOrder([
+        'Equipe 1', '6,500',
+        $primeiro->pescador->nome_exibicao, '5,000',
+        $segundo->pescador->nome_exibicao, '1,500',
+    ]);
+
+    expect($tela->call('mostrarAba', 'quantidade')->html())
+        ->toMatch('/Equipe 1.*3.*peixes.*'.preg_quote($primeiro->pescador->nome_exibicao, '/').'.*2.*peixes.*'.preg_quote($segundo->pescador->nome_exibicao, '/').'.*1.*peixe/s');
 });
 
 it('shows the sponsor logos in the corner of the page', function () {

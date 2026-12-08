@@ -182,6 +182,28 @@
 .rk-num span { font-size: 13px; color: var(--rk-suave); font-weight: 600; }
 .rk-dif { font-size: 11.5px; color: var(--rk-suave); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
+/* Equipes no celular: cabeçalho da equipe e um card colado para cada integrante */
+.rk-equipe { border-radius: 14px; overflow: hidden; background: var(--rk-linha); border: 1px solid var(--rk-borda); }
+.rk-equipe.rk-top-1 { border-color: rgba(242, 193, 78, .6); }
+.rk-equipe.rk-top-2 { border-color: rgba(201, 211, 220, .45); }
+.rk-equipe.rk-top-3 { border-color: rgba(208, 139, 86, .5); }
+.rk-equipe-cab { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 8px; background: rgba(0, 130, 145, .22); }
+.rk-equipe.rk-top-1 .rk-equipe-cab { background: linear-gradient(90deg, rgba(242, 193, 78, .28), rgba(242, 193, 78, .06)); }
+.rk-equipe-cab .rk-medalha { width: 28px; height: 28px; font-size: 15px; flex: none; }
+.rk-equipe-nome { font-weight: 800; font-size: 15px; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rk-equipe-total { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+.rk-equipe-total .rk-num { font-size: 22px; }
+.rk-membro {
+    display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+    padding: 7px 12px 7px 10px; border-top: 1px solid rgba(18, 60, 96, .8);
+}
+.rk-membro .rk-avatar { width: 32px; height: 32px; font-size: 12px; border-width: 1px; }
+.rk-membro .rk-miolo { gap: 4px; }
+.rk-membro .rk-nome { font-size: 14px; font-weight: 600; }
+.rk-membro .rk-trilho { height: 6px; }
+.rk-membro-valor { font-family: var(--rk-placar); font-weight: 700; font-size: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rk-membro-valor span { font-size: 12px; color: var(--rk-suave); font-weight: 600; }
+
 .rk-rodape { text-align: center; font-size: 12.5px; color: var(--rk-suave); display: flex; flex-direction: column; gap: 2px; }
 
 /*
@@ -220,9 +242,12 @@
  * ---------------- Tela da TV ----------------
  * Palco fixo de 1920×1080 que encolhe/aumenta para caber em qualquer TV, sem rolagem.
  */
-.tv-tela { position: fixed; inset: 0; overflow: hidden; display: grid; place-items: center; }
+.tv-tela { position: fixed; inset: 0; overflow: hidden; }
+/* Sempre no centro exato da janela, encolhendo ou aumentando para caber (qualquer TV, notebook ou escala do Windows) */
 .tv-palco {
-    width: 1920px; height: 1080px; flex: none; transform-origin: center;
+    position: absolute; left: 50%; top: 50%;
+    width: 1920px; height: 1080px; transform-origin: center;
+    transform: translate(-50%, -50%) scale(var(--tv-escala, 1));
     display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 22px; padding: 30px 40px 26px;
 }
 /* Linhas fixas: o alerta escondido não pode empurrar o ranking para a linha dele */
@@ -288,6 +313,41 @@
 .tv-item .rk-num span { font-size: 18px; }
 .tv-item .rk-dif { font-size: 15px; }
 
+/*
+ * Equipes (duplas, trios, quartetos): cabeçalho da equipe com posição e total,
+ * e logo abaixo um card colado para cada integrante, com foto, barra e kg dele.
+ * Duas colunas; o que não cabe vai para a próxima página (troca sozinha).
+ */
+.tv-equipes { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow: hidden; columns: 2; column-gap: 22px; }
+.tv-equipe {
+    break-inside: avoid; margin-bottom: 10px; border-radius: 14px; overflow: hidden;
+    background: var(--rk-linha); border: 1px solid var(--rk-borda);
+}
+.tv-equipe.rk-top-1 { border-color: rgba(242, 193, 78, .6); }
+.tv-equipe.rk-top-2 { border-color: rgba(201, 211, 220, .45); }
+.tv-equipe.rk-top-3 { border-color: rgba(208, 139, 86, .5); }
+.tv-equipe-cab {
+    display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px 0 8px;
+    background: rgba(0, 130, 145, .22);
+}
+.tv-equipe.rk-top-1 .tv-equipe-cab { background: linear-gradient(90deg, rgba(242, 193, 78, .28), rgba(242, 193, 78, .06)); }
+.tv-equipe-cab .rk-medalha { width: 26px; height: 26px; font-size: 16px; }
+.tv-equipe-cab .rk-seta { font-size: 13px; }
+.tv-equipe-nome { font-weight: 800; font-size: 19px; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tv-equipe-total { margin-left: auto; font-family: var(--rk-placar); font-weight: 700; font-size: 26px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv-equipe-total small { font-size: 14px; color: var(--rk-suave); }
+.tv-equipe-dif { font-size: 13px; color: var(--rk-suave); white-space: nowrap; min-width: 64px; text-align: right; }
+.tv-membros { display: flex; flex-direction: column; }
+.tv-membro {
+    display: grid; grid-template-columns: 28px minmax(0, 1.3fr) minmax(0, 1fr) auto; align-items: center; gap: 10px;
+    height: 36px; padding: 0 14px 0 10px; border-top: 1px solid rgba(18, 60, 96, .8);
+}
+.tv-membro .rk-avatar { width: 28px; height: 28px; font-size: 11px; border-width: 1px; }
+.tv-membro-nome { font-weight: 600; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-membro .rk-trilho { height: 8px; }
+.tv-membro-kg { font-family: var(--rk-placar); font-weight: 700; font-size: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; min-width: 92px; }
+.tv-membro-kg small { font-size: 13px; color: var(--rk-suave); }
+
 .tv-lateral { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 20px; min-height: 0; }
 .tv-destaque { background: linear-gradient(135deg, #0d3556, #082440); border: 2px solid rgba(242, 193, 78, .5); border-radius: 22px; padding: 18px 24px; display: grid; gap: 4px; }
 .tv-destaque .rk-rotulo { font-size: 18px; }
@@ -311,6 +371,29 @@
 .tv-mini-sub { font-size: 15px; color: var(--rk-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tv-mini-valor { font-family: var(--rk-placar); font-weight: 700; font-size: 30px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tv-subtitulo { font-family: var(--rk-placar); font-weight: 700; font-size: 26px; text-transform: uppercase; color: var(--rk-suave); margin: 14px 0 8px; letter-spacing: .04em; }
+/* Total do torneio: tabela Etapa · Peso · Peixes, com o total geral na última linha */
+.tv-totais { font-variant-numeric: tabular-nums; }
+.tv-totais th {
+    font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--rk-suave);
+    padding: 0 12px 3px; border-bottom: 1px solid var(--rk-borda);
+}
+.tv-totais td { padding: 2px 12px; font-size: 17px; line-height: 1.25; border-bottom: 1px solid rgba(18, 60, 96, .6); }
+.tv-totais tbody td:not(:first-child) { font-family: var(--rk-placar); font-weight: 700; font-size: 22px; line-height: 1.1; }
+
+/* "Mais peixes" compacto: uma linha fina por equipe, para sobrar espaço para o total */
+.tv-mini-compacto { gap: 4px; }
+.tv-mini-compacto li { padding: 3px 14px; border-radius: 10px; }
+.tv-mini-compacto .rk-medalha { width: 26px; height: 26px; font-size: 15px; }
+.tv-mini-compacto .tv-mini-nome { font-size: 19px; }
+.tv-mini-compacto .tv-mini-valor { font-size: 24px; }
+.tv-totais-atual td { background: rgba(0, 130, 145, .25); }
+.tv-totais-atual td:first-child { box-shadow: inset 3px 0 0 var(--rk-teal-claro); font-weight: 700; }
+.tv-totais-futura { color: var(--rk-suave); }
+.tv-totais tfoot td { border-bottom: 0; padding-block: 4px; color: var(--rk-ouro); font-weight: 700; background: rgba(242, 193, 78, .12); }
+.tv-totais tfoot td:first-child { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; border-radius: 10px 0 0 10px; }
+.tv-totais tfoot td:last-child { border-radius: 0 10px 10px 0; }
+.tv-totais tfoot td:not(:first-child) { font-family: var(--rk-placar); font-size: 26px; line-height: 1; }
+
 .tv-nota { font-size: 14px; color: var(--rk-suave); margin-top: 8px; }
 
 .tv-faixa { display: flex; align-items: center; gap: 20px; min-width: 0; background: var(--rk-linha); border: 1px solid var(--rk-borda); border-radius: 18px; padding: 14px 22px; font-size: 26px; white-space: nowrap; overflow: hidden; }

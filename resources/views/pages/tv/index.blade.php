@@ -37,7 +37,7 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
     }
 
     /**
-     * @return array{ranking: array<string, mixed>, posicaoAnterior: array<string, int>, ultima: ?TorneioCaptura, nomeDosGrupos: string}
+     * @return array{ranking: array<string, mixed>, totais: array{etapas: array<int, array{peso_g:int, qtd:int}>, peso_g:int, qtd:int}, posicaoAnterior: array<string, int>, ultima: ?TorneioCaptura, nomeDosGrupos: string}
      */
     #[Computed]
     public function painel(): array
@@ -46,6 +46,7 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
 
         return [
             'ranking' => Ranking::obter($torneio),
+            'totais' => Ranking::totaisPorEtapa($torneio),
             'posicaoAnterior' => Ranking::posicoesNaEtapaAnterior($torneio),
             'ultima' => TorneioCaptura::with(['inscricao.pescador', 'inscricao.equipe', 'peixe'])
                 ->where('torneio_id', $torneio->id)
@@ -59,6 +60,22 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
                 default => 'equipes',
             },
         ];
+    }
+
+    /**
+     * Quantas linhas do ranking cabem em cada página.
+     * Individual: 2 colunas de 10. Equipes: cada equipe ocupa um cabeçalho e um card por integrante,
+     * então cabem menos (duplas: 10 por página; trios e quartetos: 6), contando com espaço para o alerta.
+     */
+    public function porPagina(Torneio $torneio): int
+    {
+        if (! $torneio->isEquipe()) {
+            return self::POR_PAGINA;
+        }
+
+        $alturaDaEquipe = 44 + 36 * max(1, (int) $torneio->pescadores_por_equipe);
+
+        return 2 * max(1, intdiv(600, $alturaDaEquipe));
     }
 
     /** Segundos até o fim da etapa atual: negativo depois que ela terminou; null sem etapa */
@@ -97,21 +114,22 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
         $painel = $this->painel;
         $ranking = $painel['ranking'];
         $linhas = $ranking['peso'];
-        $paginas = max(1, (int) ceil(count($linhas) / $this::POR_PAGINA));
+        $porPagina = $this->porPagina($torneio);
+        $paginas = max(1, (int) ceil(count($linhas) / $porPagina));
         $maximo = max(1, $linhas[0]['peso_g'] ?? 0);
+        // Barras de cada integrante: proporcionais ao maior peso individual do torneio
+        $maximoIndividual = max(1, (int) collect($linhas)->flatMap(fn ($l) => array_column($l['integrantes'], 'peso_g'))->max());
         $encerrado = $torneio->isEncerrado();
         $etapa = $torneio->etapaAtual();
-        $segundos = $this->segundosAteFimDaEtapa();
-        $podio = (int) $torneio->maior_peixe_exclui_podio;
-    }
+        $segundos = $this->segundosAteFimDaEtapa();    }
 @endphp
 
-<div class="tv-tela" wire:poll.10s
+<div class="tv-tela" style="position: fixed; inset: 0; overflow: hidden" wire:poll.10s
     data-paginas="{{ $paginas }}"
     x-data="{
         escala: 1,
         pagina: 0,
-        ajustar() { this.escala = Math.min(window.innerWidth / 1920, window.innerHeight / 1080) },
+        ajustar() { this.escala = Math.min(document.documentElement.clientWidth / 1920, document.documentElement.clientHeight / 1080) },
         init() {
             this.ajustar();
             this.trocaPagina = setInterval(() => { this.pagina = (this.pagina + 1) % Math.max(1, Number(this.$el.dataset.paginas)) }, 15000);
@@ -119,7 +137,9 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
         destroy() { clearInterval(this.trocaPagina) },
     }"
     x-on:resize.window="ajustar()">
-    <div class="tv-palco" x-bind:style="`transform: scale(${escala})`">
+    <div class="tv-palco"
+        style="position: absolute; left: 50%; top: 50%; transform-origin: center; transform: translate(-50%, -50%) scale(0.5)"
+        x-bind:style="{ transform: `translate(-50%, -50%) scale(${escala})` }">
         @if (! $torneio)
             {{-- Nenhum torneio rolando --}}
             <div class="tv-espera" style="grid-row: 1 / -1">
@@ -223,6 +243,60 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
 
                     @if (count($linhas) === 0)
                         <p class="rk-vazio">Ninguém inscrito neste torneio.</p>
+                    @elseif ($torneio->isEquipe())
+                        {{-- Equipes: cabeçalho da equipe e um card colado para cada integrante --}}
+                        <ol class="tv-equipes">
+                            @foreach ($linhas as $i => $l)
+                                @php
+                                    $pos = $l['posicao'];
+                                    $valor = $l['peso_g'];
+                                    $acima = $i > 0 ? $linhas[$i - 1]['peso_g'] : null;
+                                    $antes = $painel['posicaoAnterior'][$l['chave']] ?? null;
+                                    $mudou = $antes ? $antes - $pos : 0;
+
+                                    if ($valor === 0) {
+                                        $diferenca = 'sem peixes';
+                                    } elseif ($acima === null) {
+                                        $diferenca = 'líder';
+                                    } elseif ($acima === $valor) {
+                                        $diferenca = 'empatado';
+                                    } else {
+                                        $diferenca = '−'.$this->kg($acima - $valor);
+                                    }
+                                @endphp
+                                <li wire:key="tv-{{ $l['chave'] }}"
+                                    class="tv-equipe {{ $pos <= 3 && $valor > 0 ? 'rk-top-'.$pos : '' }}"
+                                    @if ($paginas > 1) x-show="pagina === {{ intdiv($i, $porPagina) }}" @endif>
+                                    <div class="tv-equipe-cab">
+                                        <span class="rk-medalha {{ $pos <= 3 && $valor > 0 ? 'rk-medalha-'.$pos : '' }}">{{ $pos }}</span>
+                                        @if ($mudou > 0)
+                                            <span class="rk-seta rk-sobe">▲{{ $mudou }}</span>
+                                        @elseif ($mudou < 0)
+                                            <span class="rk-seta rk-desce">▼{{ -$mudou }}</span>
+                                        @endif
+                                        <span class="tv-equipe-nome">{{ $l['nome'] }}</span>
+                                        <span class="tv-equipe-total">{{ $this->kg($valor) }} <small>kg</small></span>
+                                        <span class="tv-equipe-dif">{{ $diferenca }}</span>
+                                    </div>
+                                    <div class="tv-membros">
+                                        @foreach ($l['integrantes'] as $m)
+                                            <div class="tv-membro" wire:key="tv-membro-{{ $m['chave'] }}">
+                                                <div class="rk-avatar" aria-hidden="true">
+                                                    @if ($m['foto_url'])
+                                                        <img src="{{ $m['foto_url'] }}" alt="" />
+                                                    @else
+                                                        {{ $this->iniciais($m['iniciais_de']) }}
+                                                    @endif
+                                                </div>
+                                                <span class="tv-membro-nome">{{ $m['nome'] }}</span>
+                                                <div class="rk-trilho"><div class="rk-barra" style="width: {{ $m['peso_g'] > 0 ? max(3, round($m['peso_g'] / $maximoIndividual * 100)) : 0 }}%"></div></div>
+                                                <span class="tv-membro-kg">{{ $this->kg($m['peso_g']) }} <small>kg</small></span>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                </li>
+                            @endforeach
+                        </ol>
                     @else
                         <ol class="tv-colunas">
                             @foreach ($linhas as $i => $l)
@@ -245,7 +319,7 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
                                 @endphp
                                 <li wire:key="tv-{{ $l['chave'] }}"
                                     class="tv-item {{ $pos <= 3 && $valor > 0 ? 'rk-top-'.$pos : '' }}"
-                                    @if ($paginas > 1) x-show="pagina === {{ intdiv($i, $this::POR_PAGINA) }}" @endif>
+                                    @if ($paginas > 1) x-show="pagina === {{ intdiv($i, $porPagina) }}" @endif>
                                     <div class="rk-posicao">
                                         <span class="rk-medalha {{ $pos <= 3 && $valor > 0 ? 'rk-medalha-'.$pos : '' }}">{{ $pos }}</span>
                                         @if ($mudou > 0)
@@ -305,8 +379,8 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
                     @endif
 
                     <div class="tv-cartao">
-                        <div class="tv-cartao-titulo" style="margin-bottom: 10px"><h2 style="font-size: 30px">Mais peixes</h2></div>
-                        <ol class="tv-mini">
+                        <div class="tv-subtitulo" style="margin-top: 0">Mais peixes</div>
+                        <ol class="tv-mini tv-mini-compacto">
                             @foreach (array_slice($ranking['quantidade'], 0, 3) as $q)
                                 <li wire:key="tv-qtd-{{ $q['chave'] }}">
                                     <span class="rk-medalha {{ $q['qtd'] > 0 ? 'rk-medalha-'.$q['posicao'] : '' }}">{{ $q['posicao'] }}</span>
@@ -316,24 +390,41 @@ new #[Layout('layouts::pescador')] #[Title('Tela da TV')] class extends Componen
                             @endforeach
                         </ol>
 
-                        @if (count($ranking['maior_peixe_premiados']) > 0)
-                            <div class="tv-subtitulo">Prêmio maior peixe</div>
-                            <ol class="tv-mini">
-                                @foreach (array_slice($ranking['maior_peixe_premiados'], 0, 3) as $pr)
-                                    <li wire:key="tv-premio-{{ $pr['captura_id'] }}">
-                                        <span class="rk-medalha rk-medalha-{{ min(3, $pr['colocacao']) }}">{{ $pr['colocacao'] }}</span>
-                                        <div style="min-width: 0">
-                                            <div class="tv-mini-nome">{{ $pr['pescador'] }}</div>
-                                            <div class="tv-mini-sub">{{ collect([$pr['peixe'], $pr['equipe']])->filter()->implode(' · ') }}</div>
-                                        </div>
-                                        <div class="tv-mini-valor">{{ $this->kg($pr['peso_g']) }}</div>
-                                    </li>
+                        {{-- Quanto saiu do lago: cada etapa e o total geral --}}
+                        @php
+                            $totais = $painel['totais'];
+                        @endphp
+                        <div class="tv-subtitulo">Total do torneio</div>
+                        <table class="tv-totais" style="width: 100%; border-collapse: collapse">
+                            <thead>
+                                <tr>
+                                    <th style="text-align: left">Etapa</th>
+                                    <th style="text-align: right">Peso (kg)</th>
+                                    <th style="text-align: right">Peixes</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($totais['etapas'] as $numero => $t)
+                                    <tr @class(['tv-totais-atual' => ! $encerrado && $numero === (int) $torneio->tempo_atual])>
+                                        <td style="text-align: left">Etapa {{ $numero }}</td>
+                                        @if ($numero <= (int) $torneio->tempo_atual)
+                                            <td style="text-align: right">{{ $this->kg($t['peso_g']) }}</td>
+                                            <td style="text-align: right">{{ $t['qtd'] }}</td>
+                                        @else
+                                            <td style="text-align: right" class="tv-totais-futura">—</td>
+                                            <td style="text-align: right" class="tv-totais-futura">—</td>
+                                        @endif
+                                    </tr>
                                 @endforeach
-                            </ol>
-                            @if ($podio > 0)
-                                <div class="tv-nota">{{ $podio === 1 ? 'O 1º do peso' : "Os {$podio} primeiros do peso" }} não concorre{{ $podio === 1 ? '' : 'm' }} ao prêmio de maior peixe</div>
-                            @endif
-                        @endif
+                            </tbody>
+                            <tfoot>
+                                <tr>
+                                    <td style="text-align: left">Total geral</td>
+                                    <td style="text-align: right">{{ $this->kg($totais['peso_g']) }}</td>
+                                    <td style="text-align: right">{{ $totais['qtd'] }}</td>
+                                </tr>
+                            </tfoot>
+                        </table>
                     </div>
                 </aside>
             </main>

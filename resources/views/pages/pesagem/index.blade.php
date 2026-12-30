@@ -10,14 +10,21 @@ use App\Models\TorneioInscricaoOcorrencia;
 use App\Support\DistribuicaoRaias;
 use App\Support\Peso;
 use Flux\Flux;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Component;
+use Livewire\WithPagination;
 
 new #[Title('Pesagem')] class extends Component {
+    use WithPagination;
+
+    /** Pesagens por página na lista */
+    public const PESAGENS_POR_PAGINA = 15;
+
     #[Locked]
     public ?int $torneioId = null;
 
@@ -42,6 +49,21 @@ new #[Title('Pesagem')] class extends Component {
     public ?int $editPeixeId = null;
     public string $editPeso = '';
     public string $motivo = '';
+
+    // ---- Lista de pesagens (filtros) ----
+    public string $filtroPescador = '';   // nome/apelido do pescador ou nome da equipe
+    public string $filtroEtapa = '';
+    public string $filtroNumero = '';     // nº da pesagem
+
+    public function updatedFiltroPescador(): void { $this->resetPage(); }
+    public function updatedFiltroEtapa(): void { $this->resetPage(); }
+    public function updatedFiltroNumero(): void { $this->resetPage(); }
+
+    public function limparFiltros(): void
+    {
+        $this->reset(['filtroPescador', 'filtroEtapa', 'filtroNumero']);
+        $this->resetPage();
+    }
 
     // ---- Ocorrências (desistência) ----
     public $ocInscricaoId = '';
@@ -97,7 +119,9 @@ new #[Title('Pesagem')] class extends Component {
             'busca', 'inscricaoId', 'equipeRaiaId', 'peixeId', 'peso', 'avisoRepetido',
             'editCapturaId', 'editPeixeId', 'editPeso', 'motivo',
             'ocInscricaoId', 'ajusteInicio', 'ajusteTermino',
+            'filtroPescador', 'filtroEtapa', 'filtroNumero',
         ]);
+        $this->resetPage();
         $this->resetValidation();
         unset($this->torneio);
 
@@ -349,18 +373,32 @@ new #[Title('Pesagem')] class extends Component {
         $this->dispatch('pesagem-registrada');
     }
 
+    /**
+     * Todas as pesagens do torneio (canceladas também), das mais novas para as mais antigas,
+     * com os filtros da lista: pescador/equipe, etapa e nº da pesagem.
+     */
     #[Computed]
-    public function ultimas()
+    public function pesagens(): LengthAwarePaginator
     {
-        if (! $this->torneioId) {
-            return collect();
-        }
+        $busca = trim($this->filtroPescador);
+        $numero = (int) preg_replace('/\D/', '', $this->filtroNumero);
+        $etapa = (int) $this->filtroEtapa;
 
-        return TorneioCaptura::with(['inscricao.pescador', 'peixe', 'historico.user'])
+        return TorneioCaptura::with(['inscricao.pescador', 'inscricao.equipe', 'peixe', 'historico.user'])
             ->where('torneio_id', $this->torneioId)
+            ->when($busca !== '', fn ($q) => $q->whereHas('inscricao', function ($q) use ($busca) {
+                $q->whereHas('pescador', fn ($q) => $q->where('nome', 'like', "%{$busca}%")->orWhere('apelido', 'like', "%{$busca}%"))
+                    ->orWhereHas('equipe', fn ($q) => $q->where('nome', 'like', "%{$busca}%"));
+            }))
+            ->when($etapa > 0, fn ($q) => $q->where('tempo', $etapa))
+            ->when($numero > 0, fn ($q) => $q->whereKey($numero))
             ->latest('id')
-            ->limit(15)
-            ->get();
+            ->paginate(self::PESAGENS_POR_PAGINA);
+    }
+
+    public function temFiltro(): bool
+    {
+        return trim($this->filtroPescador) !== '' || $this->filtroEtapa !== '' || trim($this->filtroNumero) !== '';
     }
 
     #[Computed]
@@ -930,22 +968,47 @@ new #[Title('Pesagem')] class extends Component {
             </form>
 
             <div class="flex flex-col gap-6">
-                {{-- ===== Últimas pesagens ===== --}}
-                <section class="flex flex-col gap-3 rounded-2xl border border-[#dde8ec] bg-white p-5 sm:p-6">
+                {{-- ===== Pesagens (todas, com filtro) ===== --}}
+                @php
+                    $pesagens = $this->pesagens;
+                @endphp
+                <section id="lista-pesagens" class="flex scroll-mt-4 flex-col gap-3 rounded-2xl border border-[#dde8ec] bg-white p-5 sm:p-6">
                     <div class="flex items-end justify-between gap-3">
-                        <h2 class="text-lg font-bold">Últimas pesagens</h2>
-                        <span class="text-[13px] text-[#5b6f7c]">{{ $this->totalPesagens }} no total</span>
+                        <h2 class="text-lg font-bold">Pesagens</h2>
+                        <span class="text-[13px] text-[#5b6f7c]">
+                            @if ($this->temFiltro())
+                                {{ $pesagens->total() }} encontrada(s) de {{ $this->totalPesagens }}
+                            @else
+                                {{ $this->totalPesagens }} no total
+                            @endif
+                        </span>
                     </div>
 
+                    <div class="grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2">
+                        <flux:input wire:model.live.debounce.300ms="filtroPescador" size="sm" icon="magnifying-glass"
+                            placeholder="Pescador ou equipe" aria-label="Filtrar por pescador ou equipe" />
+                        <flux:select wire:model.live="filtroEtapa" size="sm" aria-label="Filtrar por etapa" class="w-32">
+                            <option value="">Todas etapas</option>
+                            @for ($n = 1; $n <= max(1, (int) $t->tempo_atual); $n++)
+                                <option value="{{ $n }}">Etapa {{ $n }}</option>
+                            @endfor
+                        </flux:select>
+                        <flux:input wire:model.live.debounce.300ms="filtroNumero" size="sm" inputmode="numeric"
+                            placeholder="Nº" aria-label="Filtrar pelo nº da pesagem" class="w-20" />
+                    </div>
+                    @if ($this->temFiltro())
+                        <button type="button" wire:click="limparFiltros" class="self-start text-[13px] font-semibold text-[#006b78] underline">Limpar filtros</button>
+                    @endif
+
                     <ul class="flex flex-col">
-                        @forelse ($this->ultimas as $c)
+                        @forelse ($pesagens as $c)
                             <li wire:key="cap-{{ $c->id }}" class="grid grid-cols-[48px_36px_minmax(0,1fr)_auto_40px] items-center gap-3 border-b border-[#edf3f5] py-2.5 last:border-0 {{ $c->cancelada_em ? 'opacity-50' : '' }}">
                                 <span class="text-[13px] text-[#5b6f7c]">{{ $c->created_at->format('H:i') }}</span>
                                 <x-pescador-avatar :url="$c->inscricao->pescador->foto_url" :nome="$c->inscricao->pescador->nome" size="36" />
                                 <span class="flex min-w-0 flex-col">
                                     <span class="truncate font-semibold">{{ $c->inscricao->pescador->nome_exibicao }}</span>
                                     <span class="truncate text-[13px] text-[#5b6f7c]">
-                                        {{ $c->raia ? 'Raia '.$c->raia.' · ' : '' }}{{ $c->peixe->nome }} · Etapa {{ $c->tempo }}
+                                        nº {{ $c->id }} · {{ $c->inscricao->equipe ? $c->inscricao->equipe->nome.' · ' : '' }}{{ $c->raia ? 'Raia '.$c->raia.' · ' : '' }}{{ $c->peixe->nome }} · Etapa {{ $c->tempo }}
                                         @if ($c->cancelada_em) · <span class="font-semibold text-[#b4441f]">cancelada</span>@elseif ($c->historico->isNotEmpty()) · <span class="text-[#b45309]">corrigida por {{ $c->historico->first()->user?->name }}</span>@endif
                                     </span>
                                 </span>
@@ -961,10 +1024,13 @@ new #[Title('Pesagem')] class extends Component {
                                 @endif
                             </li>
                         @empty
-                            <li class="py-8 text-center text-sm text-[#5b6f7c]">Nenhuma pesagem ainda.</li>
+                            <li class="py-8 text-center text-sm text-[#5b6f7c]">{{ $this->temFiltro() ? 'Nenhuma pesagem com esse filtro.' : 'Nenhuma pesagem ainda.' }}</li>
                         @endforelse
                     </ul>
-                    <p class="text-[13px] text-[#5b6f7c]">Errou? Clique no lápis para corrigir ou cancelar. Fica registrado quem alterou.</p>
+                    @if ($pesagens->hasPages())
+                        {{ $pesagens->links(data: ['scrollTo' => '#lista-pesagens']) }}
+                    @endif
+                    <p class="text-[13px] text-[#5b6f7c]">Errou? Clique no lápis para corrigir ou cancelar, inclusive pesagens de etapas anteriores. Fica registrado quem alterou.</p>
                 </section>
 
                 {{-- ===== Ocorrências ===== --}}

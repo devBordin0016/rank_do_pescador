@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Support\Impressora\Impressora;
+use App\Support\Impressora\ImpressoraEscpos;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +17,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Impressora térmica dos comprovantes (nos testes é trocada por uma falsa)
+        $this->app->bind(Impressora::class, ImpressoraEscpos::class);
     }
 
     /**

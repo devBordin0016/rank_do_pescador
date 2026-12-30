@@ -66,6 +66,12 @@ class TorneioCaptura extends Model
         return $this->hasMany(TorneioCapturaHistorico::class, 'captura_id')->latest('id');
     }
 
+    /** Comprovantes impressos desta pesagem (o mais recente primeiro) */
+    public function comprovantes(): HasMany
+    {
+        return $this->hasMany(TorneioComprovante::class, 'captura_id')->latest('id');
+    }
+
     /** Só as que valem (não canceladas). Uso: TorneioCaptura::validas() */
     public function scopeValidas(Builder $query): void
     {

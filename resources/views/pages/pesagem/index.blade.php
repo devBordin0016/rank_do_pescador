@@ -1,12 +1,15 @@
 <?php
 
 use App\Enums\StatusTorneio;
+use App\Models\Configuracao;
 use App\Models\Peixe;
 use App\Models\Torneio;
 use App\Models\TorneioCaptura;
 use App\Models\TorneioCapturaHistorico;
+use App\Models\TorneioComprovante;
 use App\Models\TorneioInscricao;
 use App\Models\TorneioInscricaoOcorrencia;
+use App\Support\Comprovantes;
 use App\Support\DistribuicaoRaias;
 use App\Support\Peso;
 use Flux\Flux;
@@ -65,6 +68,10 @@ new #[Title('Pesagem')] class extends Component {
         $this->resetPage();
     }
 
+    // ---- Impressora dos comprovantes (só administrador altera) ----
+    public bool $impressaoAtiva = false;
+    public string $enderecoPublico = '';   // link do túnel do Cloudflare, para o QR code
+
     // ---- Ocorrências (desistência) ----
     public $ocInscricaoId = '';
 
@@ -76,6 +83,8 @@ new #[Title('Pesagem')] class extends Component {
     {
         $this->autorizar();
         $this->torneioId = Torneio::emAndamento()?->id;
+        $this->impressaoAtiva = Configuracao::impressaoAtiva();
+        $this->enderecoPublico = (string) Configuracao::enderecoPublico();
     }
 
     private function autorizar(): void
@@ -332,7 +341,7 @@ new #[Title('Pesagem')] class extends Component {
 
         // Trava o pescador enquanto confere e grava: dois envios iguais ao mesmo tempo
         // (internet lenta, toque duplo) passam um de cada vez e o segundo é barrado
-        $repetida = DB::transaction(function () use ($t, $ins, $peixe, $gramas, $raia, $mesmoAssim) {
+        [$repetida, $captura] = DB::transaction(function () use ($t, $ins, $peixe, $gramas, $raia, $mesmoAssim) {
             TorneioInscricao::whereKey($ins->id)->lockForUpdate()->first();
 
             $repetida = $mesmoAssim ? null : TorneioCaptura::validas()
@@ -343,19 +352,19 @@ new #[Title('Pesagem')] class extends Component {
                 ->latest('id')
                 ->first();
 
-            if (! $repetida) {
-                TorneioCaptura::create([
-                    'torneio_id' => $t->id,
-                    'inscricao_id' => $ins->id,
-                    'peixe_id' => $peixe->id,
-                    'peso_gramas' => $gramas,
-                    'tempo' => $t->tempo_atual,
-                    'raia' => $raia,
-                    'registrado_por' => auth()->id(),
-                ]);
+            if ($repetida) {
+                return [$repetida, null];
             }
 
-            return $repetida;
+            return [null, TorneioCaptura::create([
+                'torneio_id' => $t->id,
+                'inscricao_id' => $ins->id,
+                'peixe_id' => $peixe->id,
+                'peso_gramas' => $gramas,
+                'tempo' => $t->tempo_atual,
+                'raia' => $raia,
+                'registrado_por' => auth()->id(),
+            ])];
         });
 
         if ($repetida) {
@@ -365,6 +374,9 @@ new #[Title('Pesagem')] class extends Component {
 
             return;
         }
+
+        // Pesagem já gravada: o comprovante vai para a fila e nunca derruba a pesagem
+        Comprovantes::pesagem($captura);
 
         Flux::toast(variant: 'success', text: 'Registrado: '.Peso::formatar($gramas)." de {$peixe->nome} para {$ins->pescador->nome_exibicao}".($raia ? " (raia {$raia})" : '').'.');
 
@@ -384,7 +396,7 @@ new #[Title('Pesagem')] class extends Component {
         $numero = (int) preg_replace('/\D/', '', $this->filtroNumero);
         $etapa = (int) $this->filtroEtapa;
 
-        return TorneioCaptura::with(['inscricao.pescador', 'inscricao.equipe', 'peixe', 'historico.user'])
+        return TorneioCaptura::with(['inscricao.pescador', 'inscricao.equipe', 'peixe', 'historico.user', 'comprovantes'])
             ->where('torneio_id', $this->torneioId)
             ->when($busca !== '', fn ($q) => $q->whereHas('inscricao', function ($q) use ($busca) {
                 $q->whereHas('pescador', fn ($q) => $q->where('nome', 'like', "%{$busca}%")->orWhere('apelido', 'like', "%{$busca}%"))
@@ -460,6 +472,8 @@ new #[Title('Pesagem')] class extends Component {
             ]);
         });
 
+        Comprovantes::correcao($c, $antes, $depois, trim($this->motivo) ?: null);
+
         Flux::modal('corrigir')->close();
         Flux::toast(variant: 'success', text: 'Pesagem corrigida.');
     }
@@ -490,8 +504,115 @@ new #[Title('Pesagem')] class extends Component {
             ]);
         });
 
+        Comprovantes::cancelamento($c, mb_substr($motivo, 0, 200));
+
         Flux::modal('corrigir')->close();
         Flux::toast(text: 'Pesagem cancelada. Ela não conta mais no ranking.');
+    }
+
+    // =====================================================================
+    // Comprovantes impressos
+    // =====================================================================
+
+    /**
+     * Segunda via (qualquer operador): reimprime o último comprovante da pesagem
+     * ou, se ela nunca teve (impressão desligada na hora), gera um agora.
+     */
+    public function reimprimir(int $capturaId): void
+    {
+        $this->torneioAtivo();
+        $captura = TorneioCaptura::where('torneio_id', $this->torneioId)->findOrFail($capturaId);
+        $comprovante = $captura->comprovantes()->first();
+
+        $enviado = $comprovante
+            ? Comprovantes::reimprimir($comprovante)
+            : Comprovantes::segundaVia($captura) !== null;
+
+        $enviado
+            ? Flux::toast(text: 'Comprovante da pesagem nº '.$captura->id.' enviado para a impressora.')
+            : Flux::toast(variant: 'danger', text: 'Não foi possível mandar para a impressora. Tente de novo.');
+    }
+
+    /** Comprovantes deste torneio que não saíram (o último de cada pesagem) */
+    #[Computed]
+    public function comprovantesComErro(): int
+    {
+        return $this->torneioId
+            ? TorneioComprovante::where('torneio_id', $this->torneioId)->where('status', TorneioComprovante::ERRO)->count()
+            : 0;
+    }
+
+    /** Há mais de 1 minuto na fila sem imprimir: a fila provavelmente não está rodando */
+    #[Computed]
+    public function comprovantesParados(): int
+    {
+        return $this->torneioId
+            ? TorneioComprovante::where('torneio_id', $this->torneioId)
+                ->where('status', TorneioComprovante::PENDENTE)
+                ->where('created_at', '<', now()->subMinute())
+                ->count()
+            : 0;
+    }
+
+    private function autorizarAdmin(): void
+    {
+        abort_unless(auth()->user()?->isAdmin(), 403);
+    }
+
+    public function updatedImpressaoAtiva(): void
+    {
+        $this->autorizarAdmin();
+        Configuracao::definir(Configuracao::IMPRESSAO_ATIVA, $this->impressaoAtiva ? '1' : '0');
+
+        Flux::toast(text: $this->impressaoAtiva ? 'Impressão de comprovantes ligada.' : 'Impressão de comprovantes desligada.');
+    }
+
+    public function salvarEnderecoPublico(): void
+    {
+        $this->autorizarAdmin();
+        $endereco = Comprovantes::normalizarEndereco($this->enderecoPublico);
+
+        if ($endereco === false) {
+            $this->addError('enderecoPublico', 'Endereço inválido. Cole o link do Cloudflare, ex.: https://abc-def.trycloudflare.com');
+            return;
+        }
+
+        Configuracao::definir(Configuracao::ENDERECO_PUBLICO, $endereco);
+        $this->enderecoPublico = (string) $endereco;
+        $this->resetValidation('enderecoPublico');
+
+        Flux::toast(variant: 'success', text: $endereco ? 'Endereço salvo. Os próximos comprovantes saem com o QR code.' : 'Endereço apagado. Os comprovantes saem sem QR code.');
+    }
+
+    /** Endereço do túnel por onde o administrador está acessando agora (para preencher com um clique) */
+    public function enderecoAtual(): ?string
+    {
+        $host = request()->getHost();
+
+        return str_ends_with($host, '.trycloudflare.com') ? 'https://'.$host : null;
+    }
+
+    public function usarEnderecoAtual(): void
+    {
+        $this->autorizarAdmin();
+        $this->enderecoPublico = (string) $this->enderecoAtual();
+        $this->salvarEnderecoPublico();
+    }
+
+    public function imprimirPaginaDeTeste(): void
+    {
+        $this->autorizarAdmin();
+
+        Comprovantes::paginaDeTeste($this->torneio)
+            ? Flux::toast(text: 'Página de teste enviada. Se não sair em alguns segundos, veja o aviso abaixo do botão.')
+            : Flux::toast(variant: 'danger', text: 'Não foi possível mandar a página de teste. Veja o log do sistema.');
+    }
+
+    /** Última página de teste (para mostrar se imprimiu ou o erro) */
+    #[Computed]
+    public function ultimoTeste(): ?TorneioComprovante
+    {
+        return TorneioComprovante::where('tipo', TorneioComprovante::TESTE)->latest('id')->first();
     }
 
     // =====================================================================
@@ -1000,9 +1121,26 @@ new #[Title('Pesagem')] class extends Component {
                         <button type="button" wire:click="limparFiltros" class="self-start text-[13px] font-semibold text-[#006b78] underline">Limpar filtros</button>
                     @endif
 
+                    {{-- Avisos da impressora: a pesagem já está gravada, só o papel que não saiu --}}
+                    @if ($this->comprovantesComErro > 0)
+                        <div class="rounded-xl border border-[#f1c6b5] bg-[#fdf3ef] px-3.5 py-2.5 text-[13px] text-[#8a3416]" role="alert">
+                            <strong>{{ $this->comprovantesComErro }} comprovante(s) não saíram na impressora.</strong>
+                            As pesagens estão gravadas. Clique na impressora ao lado da pesagem marcada "não imprimiu" para tentar de novo.
+                        </div>
+                    @endif
+                    @if ($this->comprovantesParados > 0)
+                        <div class="rounded-xl border border-[#f3dca4] bg-[#fdf8eb] px-3.5 py-2.5 text-[13px] text-[#7a5300]" role="alert">
+                            <strong>{{ $this->comprovantesParados }} comprovante(s) esperando há mais de 1 minuto.</strong>
+                            A fila de impressão parece parada: confira se o terminal do <code>composer run torneio</code> está aberto.
+                        </div>
+                    @endif
+
                     <ul class="flex flex-col">
                         @forelse ($pesagens as $c)
-                            <li wire:key="cap-{{ $c->id }}" class="grid grid-cols-[48px_36px_minmax(0,1fr)_auto_40px] items-center gap-3 border-b border-[#edf3f5] py-2.5 last:border-0 {{ $c->cancelada_em ? 'opacity-50' : '' }}">
+                            @php
+                                $comprovante = $c->comprovantes->first();
+                            @endphp
+                            <li wire:key="cap-{{ $c->id }}" class="grid grid-cols-[48px_36px_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-[#edf3f5] py-2.5 last:border-0 {{ $c->cancelada_em ? 'opacity-50' : '' }}">
                                 <span class="text-[13px] text-[#5b6f7c]">{{ $c->created_at->format('H:i') }}</span>
                                 <x-pescador-avatar :url="$c->inscricao->pescador->foto_url" :nome="$c->inscricao->pescador->nome" size="36" />
                                 <span class="flex min-w-0 flex-col">
@@ -1010,18 +1148,28 @@ new #[Title('Pesagem')] class extends Component {
                                     <span class="truncate text-[13px] text-[#5b6f7c]">
                                         nº {{ $c->id }} · {{ $c->inscricao->equipe ? $c->inscricao->equipe->nome.' · ' : '' }}{{ $c->raia ? 'Raia '.$c->raia.' · ' : '' }}{{ $c->peixe->nome }} · Etapa {{ $c->tempo }}
                                         @if ($c->cancelada_em) · <span class="font-semibold text-[#b4441f]">cancelada</span>@elseif ($c->historico->isNotEmpty()) · <span class="text-[#b45309]">corrigida por {{ $c->historico->first()->user?->name }}</span>@endif
+                                        @if ($comprovante?->status === \App\Models\TorneioComprovante::ERRO)
+                                            · <span class="font-semibold text-[#b4441f]" title="{{ $comprovante->erro }}">não imprimiu</span>
+                                        @elseif ($comprovante?->status === \App\Models\TorneioComprovante::PENDENTE)
+                                            · <span class="text-[#7a5300]">imprimindo…</span>
+                                        @endif
                                     </span>
                                 </span>
                                 <span class="font-bold tabular-nums text-[#003457] {{ $c->cancelada_em ? 'line-through' : '' }}">{{ $c->peso_formatado }}</span>
-                                @if (! $c->cancelada_em)
-                                    <button type="button" wire:click="abrirCorrecao({{ $c->id }})"
-                                        class="flex size-10 items-center justify-center rounded-lg text-[#5b6f7c] hover:bg-[#f2fafb]"
-                                        aria-label="Corrigir pesagem de {{ $c->inscricao->pescador->nome }}">
-                                        <flux:icon.pencil-square class="size-5" />
+                                <span class="flex items-center">
+                                    <button type="button" wire:click="reimprimir({{ $c->id }})"
+                                        class="flex size-10 items-center justify-center rounded-lg hover:bg-[#f2fafb] {{ $comprovante?->status === \App\Models\TorneioComprovante::ERRO ? 'text-[#b4441f]' : 'text-[#5b6f7c]' }}"
+                                        aria-label="Imprimir 2ª via do comprovante da pesagem nº {{ $c->id }}" title="Imprimir 2ª via">
+                                        <flux:icon.printer class="size-5" />
                                     </button>
-                                @else
-                                    <span></span>
-                                @endif
+                                    @if (! $c->cancelada_em)
+                                        <button type="button" wire:click="abrirCorrecao({{ $c->id }})"
+                                            class="flex size-10 items-center justify-center rounded-lg text-[#5b6f7c] hover:bg-[#f2fafb]"
+                                            aria-label="Corrigir pesagem de {{ $c->inscricao->pescador->nome }}">
+                                            <flux:icon.pencil-square class="size-5" />
+                                        </button>
+                                    @endif
+                                </span>
                             </li>
                         @empty
                             <li class="py-8 text-center text-sm text-[#5b6f7c]">{{ $this->temFiltro() ? 'Nenhuma pesagem com esse filtro.' : 'Nenhuma pesagem ainda.' }}</li>
@@ -1087,6 +1235,62 @@ new #[Title('Pesagem')] class extends Component {
                         </div>
                     @endif
                 </section>
+
+                {{-- ===== Impressora dos comprovantes (administrador) ===== --}}
+                @if ($ehAdmin)
+                    @php
+                        $teste = $this->ultimoTeste;
+                        $enderecoAtual = $this->enderecoAtual();
+                    @endphp
+                    <section class="flex flex-col gap-3 rounded-2xl border border-[#dde8ec] bg-white p-5 sm:p-6">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-lg font-bold">Impressora</h2>
+                            <flux:switch wire:model.live="impressaoAtiva" label="Imprimir comprovantes" align="left" />
+                        </div>
+                        <p class="text-[13px] text-[#5b6f7c]">
+                            Cada pesagem, correção e cancelamento sai em 2 vias (organização e pescador) na impressora
+                            <strong>{{ \App\Support\Impressora\ImpressoraEscpos::destino() }}</strong>, mesmo feita pelo celular.
+                            Se a impressora falhar, a pesagem continua gravada normalmente.
+                        </p>
+
+                        <form wire:submit="salvarEnderecoPublico" class="flex flex-col gap-2">
+                            <flux:input wire:model="enderecoPublico" label="Endereço público (para o QR code)"
+                                placeholder="https://abc-def.trycloudflare.com" />
+                            <flux:error name="enderecoPublico" />
+                            <p class="text-[13px] text-[#5b6f7c]">
+                                É o link que o <code>cloudflared</code> mostra quando sobe o túnel. Ele muda a cada vez: cole o do dia.
+                                Vazio = o comprovante sai sem QR code.
+                            </p>
+                            <div class="flex flex-wrap gap-2">
+                                <flux:button type="submit" size="sm">Salvar endereço</flux:button>
+                                @if ($enderecoAtual && $enderecoAtual !== $enderecoPublico)
+                                    <flux:button type="button" size="sm" variant="primary" wire:click="usarEnderecoAtual">
+                                        Usar o endereço que estou acessando
+                                    </flux:button>
+                                @endif
+                            </div>
+                        </form>
+
+                        <div class="flex flex-col gap-1.5 border-t border-[#edf3f5] pt-3">
+                            <div>
+                                <flux:button size="sm" icon="printer" wire:click="imprimirPaginaDeTeste">Página de teste</flux:button>
+                            </div>
+                            <p class="text-[13px] text-[#5b6f7c]">Imprime mesmo com a impressão desligada. Confira o corte, os acentos e o QR code.</p>
+                            @if ($teste)
+                                <p class="text-[13px] {{ $teste->status === \App\Models\TorneioComprovante::ERRO ? 'text-[#b4441f]' : 'text-[#4a5f6e]' }}">
+                                    Último teste ({{ $teste->created_at->format('d/m H:i') }}):
+                                    @if ($teste->status === \App\Models\TorneioComprovante::IMPRESSO)
+                                        entregue à impressora às {{ $teste->impresso_em?->format('H:i:s') }}.
+                                    @elseif ($teste->status === \App\Models\TorneioComprovante::ERRO)
+                                        não imprimiu: {{ $teste->erro }}
+                                    @else
+                                        aguardando a fila de impressão… (se não mudar, o <code>composer run torneio</code> não está rodando)
+                                    @endif
+                                </p>
+                            @endif
+                        </div>
+                    </section>
+                @endif
             </div>
         </div>
 

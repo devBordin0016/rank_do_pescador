@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 #[Fillable(['chave', 'valor'])]
 class Configuracao extends Model
 {
-    /** Impressão de comprovantes ligada ("1") ou desligada */
+    /** Impressão de comprovantes ligada ("1") ou desligada ("0"); sem valor salvo, fica ligada */
     public const IMPRESSAO_ATIVA = 'impressao_ativa';
 
     /** Endereço público do sistema (link do túnel do Cloudflare), usado no QR code do comprovante */
@@ -40,7 +40,7 @@ class Configuracao extends Model
 
     public static function impressaoAtiva(): bool
     {
-        return static::valor(self::IMPRESSAO_ATIVA) === '1';
+        return static::valor(self::IMPRESSAO_ATIVA, '1') === '1';
     }
 
     /** Ex.: "https://abc-def.trycloudflare.com" (sem barra no fim), ou null se ninguém preencheu */

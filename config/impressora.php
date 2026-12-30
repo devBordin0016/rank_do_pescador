@@ -21,7 +21,11 @@ return [
     // Tem guilhotina (corte automático)? Se não, sai uma linha "corte aqui" entre as vias
     'guilhotina' => (bool) env('IMPRESSORA_GUILHOTINA', true),
 
-    // Troca acentos por letras simples, se a impressora imprimir caracteres estranhos
+    // Tabela de acentos da impressora: cp1252 (padrão: é a que a POS-80 usa), cp850, cp860 ou cp437.
+    // A página de teste imprime uma linha em cada uma: use a que sair certa
+    'tabela' => env('IMPRESSORA_TABELA', 'cp1252'),
+
+    // Último recurso: troca acentos por letras simples (nenhuma tabela funcionou)
     'sem_acentos' => (bool) env('IMPRESSORA_SEM_ACENTOS', false),
 
     // Letras por linha (80 mm = 48; 58 mm = 32)

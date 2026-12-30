@@ -6,11 +6,9 @@ use App\Exceptions\ImpressoraIndisponivel;
 use App\Support\Peso;
 use Illuminate\Support\Str;
 use Mike42\Escpos\CapabilityProfile;
-use Mike42\Escpos\EscposImage;
 use Mike42\Escpos\PrintConnectors\DummyPrintConnector;
 use Mike42\Escpos\PrintConnectors\WindowsPrintConnector;
 use Mike42\Escpos\Printer;
-use RuntimeException;
 use Throwable;
 
 /**
@@ -31,9 +29,20 @@ class ImpressoraEscpos implements Impressora
         'teste' => 'PÁGINA DE TESTE',
     ];
 
-    private const LOGO_ORIGEM = 'images/logo-arnaldao.png';
+    /**
+     * Tabelas de caracteres que a impressora conhece: nome => [nº do comando ESC t, codificação].
+     * O texto todo vai numa tabela só (config impressora.tabela): trocar de tabela no meio
+     * do texto embaralha os acentos em impressoras genéricas.
+     */
+    public const TABELAS = [
+        'cp1252' => [16, 'CP1252'],
+        'cp850' => [2, 'CP850'],
+        'cp860' => [3, 'CP860'],
+        'cp437' => [0, 'CP437'],
+    ];
 
-    private const LOGO_LARGURA = 240;
+    /** Frase com acentos e símbolos impressa na página de teste em cada tabela */
+    public const AMOSTRA_ACENTOS = 'ÁÉÍÓÚ áéíóú ÂÊÔ âêô ÃÕ ãõ Çç nº ª';
 
     public function imprimir(array $dados): void
     {
@@ -49,6 +58,10 @@ class ImpressoraEscpos implements Impressora
     {
         $conector = new DummyPrintConnector;
         $printer = new Printer($conector, CapabilityProfile::load('default'));
+
+        // Desliga o modo de caracteres chineses (FS .) e fixa a tabela de acentos
+        $printer->getPrintConnector()->write("\x1c\x2e");
+        $this->selecionarTabela($printer, $this->tabela());
 
         try {
             foreach (self::VIAS as $via) {
@@ -70,6 +83,11 @@ class ImpressoraEscpos implements Impressora
 
     private function enviar(string $bytes): void
     {
+        // Trava de segurança: rodando os testes automáticos, nunca imprime de verdade
+        if (app()->runningUnitTests()) {
+            throw new ImpressoraIndisponivel('Impressora real bloqueada durante os testes automáticos.');
+        }
+
         try {
             $conector = new WindowsPrintConnector('smb://'.config('impressora.host').'/'.config('impressora.compartilhamento'));
             $conector->write($bytes);
@@ -85,22 +103,28 @@ class ImpressoraEscpos implements Impressora
     private function via(Printer $p, array $d, string $via): void
     {
         $tipo = (string) ($d['tipo'] ?? 'pesagem');
+        [$data, $hora] = array_pad(explode(' ', (string) ($d['data_hora'] ?? ''), 2), 2, '');
 
-        // Cabeçalho
+        // Cabeçalho: estabelecimento, torneio, data e hora
         $p->setJustification(Printer::JUSTIFY_CENTER);
-        $this->logo($p);
         $p->setEmphasis(true);
-        $this->linha($p, mb_strtoupper((string) ($d['torneio'] ?? 'Pesqueiro do Arnaldão')));
+        $p->setTextSize(2, 2);
+        $this->linha($p, 'PESQUEIRO DO ARNALDÃO');
+        $p->setTextSize(1, 2);
+        if (! empty($d['torneio'])) {
+            $this->linha($p, mb_strtoupper((string) $d['torneio']));
+        }
         $p->setEmphasis(false);
-        $this->linha($p, 'Pesqueiro do Arnaldão');
-        $p->feed();
+        $this->linha($p, 'Data: '.$data.'   Hora: '.$hora);
 
-        $p->setReverseColors(true);
+        // Tipo do comprovante e via
         $p->setEmphasis(true);
+        $p->setReverseColors(true);
         $this->linha($p, ' '.self::TITULOS[$tipo].' ');
         $p->setReverseColors(false);
         $this->linha($p, $via);
         $p->setEmphasis(false);
+        $p->setTextSize(1, 1);
 
         $p->setJustification(Printer::JUSTIFY_LEFT);
         $this->separador($p);
@@ -119,8 +143,6 @@ class ImpressoraEscpos implements Impressora
             $this->linha($p, 'Acompanhe o ranking ao vivo');
             $p->setJustification(Printer::JUSTIFY_LEFT);
         }
-
-        $p->feed();
     }
 
     /**
@@ -128,9 +150,13 @@ class ImpressoraEscpos implements Impressora
      */
     private function corpoPesagem(Printer $p, array $d, string $tipo): void
     {
-        $this->duasColunas($p, 'Pesagem nº '.($d['numero'] ?? '—'), (string) ($d['data_hora'] ?? ''));
-        $this->duasColunas($p, 'Etapa '.($d['etapa'] ?? '—'), empty($d['raia']) ? 'Sem raia' : 'Raia '.$d['raia']);
+        // Corpo em letra de altura dupla (mesma largura: continuam cabendo 48 letras por linha)
+        $p->setTextSize(1, 2);
+        $this->duasColunas($p, 'Pesagem nº '.($d['numero'] ?? '—'), 'Etapa '.($d['etapa'] ?? '—'));
+        $this->linha($p, empty($d['raia']) ? 'Sem raia' : 'Raia '.$d['raia']);
+        $p->setEmphasis(true);
         $this->linha($p, 'Pescador: '.($d['pescador'] ?? '—'));
+        $p->setEmphasis(false);
         if (! empty($d['equipe'])) {
             $this->linha($p, 'Equipe: '.$d['equipe']);
         }
@@ -145,15 +171,17 @@ class ImpressoraEscpos implements Impressora
         } else {
             $this->linha($p, 'Espécie: '.($d['peixe'] ?? '—'));
             $p->setJustification(Printer::JUSTIFY_CENTER);
+            $p->setEmphasis(true);
             $p->setTextSize(2, 2);
             if ($tipo === 'cancelamento') {
                 $this->linha($p, 'CANCELADA');
-                $p->setTextSize(1, 1);
+                $p->setTextSize(1, 2);
                 $this->linha($p, 'Peso cancelado: '.Peso::formatar($d['peso_g'] ?? 0));
             } else {
                 $this->linha($p, Peso::formatar($d['peso_g'] ?? 0));
-                $p->setTextSize(1, 1);
+                $p->setTextSize(1, 2);
             }
+            $p->setEmphasis(false);
             $p->setJustification(Printer::JUSTIFY_LEFT);
         }
 
@@ -161,13 +189,50 @@ class ImpressoraEscpos implements Impressora
             $this->linha($p, 'Motivo: '.$d['motivo']);
         }
 
+        $p->setTextSize(1, 1);
         $this->separador($p);
-        $qtd = (int) ($d['qtd_pescador'] ?? 0);
-        $this->linha($p, 'Total do pescador: '.Peso::formatar($d['total_pescador_g'] ?? 0).' ('.$qtd.' '.($qtd === 1 ? 'peixe' : 'peixes').')');
+        $p->setTextSize(1, 2);
+        $this->linha($p, 'Total acumulado: '.Peso::formatar($d['total_pescador_g'] ?? 0));
+        $grupo = $d['grupo'] ?? (isset($d['total_equipe_g']) ? 'equipe' : null);
         if (isset($d['total_equipe_g'])) {
-            $this->linha($p, 'Total da equipe: '.Peso::formatar($d['total_equipe_g']));
+            $p->setEmphasis(true);
+            $this->linha($p, 'Total acumulado da '.$grupo.': '.Peso::formatar($d['total_equipe_g']));
+            $p->setEmphasis(false);
         }
+        $this->posicaoNoRanking($p, $d['ranking'] ?? null, $grupo);
+        $p->setTextSize(1, 1);
         $this->linha($p, 'Operador: '.($d['operador'] ?? '—'));
+    }
+
+    /**
+     * Posição no ranking de peso (do pescador ou da dupla/equipe), quem está logo acima
+     * e quanto falta para alcançar.
+     *
+     * @param  array{posicao:int, de:int, acima:?string, acima_peso_g:?int, falta_g:?int}|null  $ranking
+     */
+    private function posicaoNoRanking(Printer $p, ?array $ranking, ?string $grupo): void
+    {
+        if (! $ranking) {
+            return;
+        }
+
+        $p->setTextSize(1, 1);
+        $this->separador($p);
+        $p->setTextSize(1, 2);
+
+        $p->setEmphasis(true);
+        $this->linha($p, ($grupo ? 'Posição da '.$grupo : 'Posição no ranking').': '.$ranking['posicao'].'º de '.$ranking['de']
+            .($ranking['acima'] === null ? ' - LÍDER' : ''));
+        $p->setEmphasis(false);
+
+        if ($ranking['acima'] === null) {
+            return;
+        }
+
+        $this->linha($p, 'Acima: '.$ranking['acima'].' ('.Peso::formatar($ranking['acima_peso_g']).')');
+        $this->linha($p, $ranking['falta_g'] > 0
+            ? 'Falta para alcançar: '.Peso::formatar($ranking['falta_g'])
+            : 'Empatado no peso com quem está acima');
     }
 
     /**
@@ -175,11 +240,22 @@ class ImpressoraEscpos implements Impressora
      */
     private function corpoTeste(Printer $p, array $d): void
     {
-        $this->linha($p, 'Data: '.($d['data_hora'] ?? ''));
         $this->linha($p, 'Impressora: '.self::destino());
         $this->linha($p, 'Guilhotina: '.(config('impressora.guilhotina') ? 'sim' : 'não'));
-        $this->linha($p, 'Acentos: ÁÉÍÓÚ áéíóú ÂÊÔ ãõ ç Ç nº');
-        $this->linha($p, str_repeat('0123456789', 5));
+        $this->linha($p, 'Tabela de acentos em uso: '.$this->tabela());
+        $this->linha($p, 'Acentos: '.self::AMOSTRA_ACENTOS);
+        $this->linha($p, str_repeat('0123456789', 4).'12345678');
+
+        // A mesma frase em cada tabela: a linha que sair certa é a que vai no .env
+        $this->separador($p);
+        $this->linha($p, 'Qual linha saiu com os acentos certos?');
+        foreach (array_keys(self::TABELAS) as $tabela) {
+            $this->selecionarTabela($p, $tabela);
+            $p->textRaw(str_pad($tabela, 7).$this->codificar(self::AMOSTRA_ACENTOS, $tabela)."\n");
+        }
+        $this->selecionarTabela($p, $this->tabela());
+        $this->linha($p, 'Use no .env: IMPRESSORA_TABELA=<nome da linha>');
+        $this->separador($p);
         $this->linha($p, 'QR code: '.(empty($d['link']) ? 'sem endereço público' : 'abaixo'));
         $this->linha($p, 'Solicitado por: '.($d['operador'] ?? '—'));
     }
@@ -200,9 +276,10 @@ class ImpressoraEscpos implements Impressora
         $p->feed(4);
     }
 
+    /** Texto já convertido para a tabela de acentos fixa (sem as trocas automáticas da biblioteca) */
     private function linha(Printer $p, string $texto): void
     {
-        $p->text($this->texto($texto)."\n");
+        $p->textRaw($this->codificar($texto, $this->tabela())."\n");
     }
 
     private function duasColunas(Printer $p, string $esquerda, string $direita): void
@@ -216,47 +293,32 @@ class ImpressoraEscpos implements Impressora
         $this->linha($p, str_repeat('-', (int) config('impressora.colunas')));
     }
 
-    private function texto(string $texto): string
+    /** Tabela configurada (IMPRESSORA_TABELA); nome desconhecido volta para cp1252 */
+    private function tabela(): string
     {
-        return config('impressora.sem_acentos') ? Str::ascii($texto) : $texto;
+        $tabela = strtolower((string) config('impressora.tabela'));
+
+        return isset(self::TABELAS[$tabela]) ? $tabela : 'cp1252';
     }
 
-    /** Logo em preto e branco, reduzido para caber no papel. Sem logo se der qualquer problema. */
-    private function logo(Printer $p): void
+    /** ESC t n: escolhe a tabela de caracteres da impressora */
+    private function selecionarTabela(Printer $p, string $tabela): void
     {
-        try {
-            $p->bitImage(EscposImage::load($this->arquivoDoLogo(), false));
-        } catch (Throwable $e) {
-            report($e);
-        }
+        $p->getPrintConnector()->write("\x1bt".chr(self::TABELAS[$tabela][0]));
     }
 
-    /** Cópia reduzida e com fundo branco do logo (gerada uma vez em storage/app/impressora) */
-    private function arquivoDoLogo(): string
+    /**
+     * Converte de UTF-8 para a tabela da impressora. Símbolos que a tabela não tem
+     * viram o mais parecido (— vira -, … vira ...); com "sem acentos", tudo vira letra simples.
+     */
+    private function codificar(string $texto, string $tabela): string
     {
-        $origem = public_path(self::LOGO_ORIGEM);
-        $destino = storage_path('app/impressora/logo-'.self::LOGO_LARGURA.'.png');
-
-        if (is_file($destino) && filemtime($destino) >= filemtime($origem)) {
-            return $destino;
+        if (config('impressora.sem_acentos')) {
+            return Str::ascii($texto);
         }
 
-        $imagem = imagecreatefrompng($origem);
-        if ($imagem === false) {
-            throw new RuntimeException("Não deu para abrir o logo {$origem}.");
-        }
+        $convertido = @iconv('UTF-8', self::TABELAS[$tabela][1].'//TRANSLIT', $texto);
 
-        $altura = max(1, (int) round(imagesy($imagem) * self::LOGO_LARGURA / imagesx($imagem)));
-        $reduzida = imagecreatetruecolor(self::LOGO_LARGURA, $altura);
-        imagefill($reduzida, 0, 0, (int) imagecolorallocate($reduzida, 255, 255, 255));
-        imagecopyresampled($reduzida, $imagem, 0, 0, 0, 0, self::LOGO_LARGURA, $altura, imagesx($imagem), imagesy($imagem));
-        imagefilter($reduzida, IMG_FILTER_GRAYSCALE);
-
-        if (! is_dir(dirname($destino))) {
-            mkdir(dirname($destino), 0755, true);
-        }
-        imagepng($reduzida, $destino);
-
-        return $destino;
+        return $convertido === false ? Str::ascii($texto) : $convertido;
     }
 }

@@ -133,6 +133,36 @@ class Comprovantes
     }
 
     /**
+     * Onde o pescador (ou a equipe dele) está no ranking de peso agora, com o mesmo
+     * cálculo da TV e do link público: posição, quem está logo acima e quanto falta para alcançar.
+     * Null se ele não está no ranking (desistiu).
+     *
+     * @return array{posicao:int, de:int, acima:?string, acima_peso_g:?int, falta_g:?int}|null
+     */
+    private static function posicaoNoRanking(Torneio $torneio, int $inscricaoId): ?array
+    {
+        $linhas = Ranking::calcular($torneio)['peso'];
+
+        foreach ($linhas as $i => $linha) {
+            if (! in_array($inscricaoId, array_map('intval', $linha['inscricao_ids']), true)) {
+                continue;
+            }
+
+            $acima = $linhas[$i - 1] ?? null;
+
+            return [
+                'posicao' => (int) $linha['posicao'],
+                'de' => count($linhas),
+                'acima' => $acima['nome'] ?? null,
+                'acima_peso_g' => $acima ? (int) $acima['peso_g'] : null,
+                'falta_g' => $acima ? max(0, (int) $acima['peso_g'] - (int) $linha['peso_g']) : null,
+            ];
+        }
+
+        return null;
+    }
+
+    /**
      * @param  Closure(): array<string, mixed>  $dados
      */
     private static function solicitar(string $tipo, ?TorneioCaptura $captura, Closure $dados, ?int $torneioId = null, bool $mesmoDesligada = false): ?TorneioComprovante
@@ -186,6 +216,7 @@ class Comprovantes
         $inscricao = $captura->inscricao;
 
         $validas = TorneioCaptura::validas()->where('torneio_id', $captura->torneio_id);
+        // Os totais acompanham o ranking: depois desta pesagem (ou já sem ela, se foi cancelada)
         $doPescador = (clone $validas)->where('inscricao_id', $inscricao->id);
         $totalEquipe = $inscricao->equipe_id
             ? (int) (clone $validas)->whereHas('inscricao', fn ($q) => $q->where('equipe_id', $inscricao->equipe_id))->sum('peso_gramas')
@@ -203,8 +234,9 @@ class Comprovantes
             'peixe' => $captura->peixe?->nome,
             'peso_g' => $captura->peso_gramas,
             'total_pescador_g' => (int) (clone $doPescador)->sum('peso_gramas'),
-            'qtd_pescador' => (clone $doPescador)->count(),
             'total_equipe_g' => $totalEquipe,
+            'grupo' => $captura->torneio->isEquipe() ? ((int) $captura->torneio->pescadores_por_equipe === 2 ? 'dupla' : 'equipe') : null,
+            'ranking' => self::posicaoNoRanking($captura->torneio, $inscricao->id),
             'operador' => $tipo === TorneioComprovante::PESAGEM
                 ? ($captura->registradoPor->name ?? auth()->user()?->name)
                 : auth()->user()?->name,

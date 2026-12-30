@@ -10,8 +10,10 @@ use App\Models\TorneioComprovante;
 use App\Models\TorneioEquipe;
 use App\Models\TorneioInscricao;
 use App\Models\User;
+use App\Support\Impressora\Impressora;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
+use Tests\Fakes\ImpressoraFalsa;
 
 use function Pest\Laravel\actingAs;
 
@@ -67,12 +69,47 @@ it('queues a two-copy receipt with the weighing, totals and operator right after
             'peixe' => 'Tilápia',
             'peso_g' => 1775,
             'total_pescador_g' => 1775,
-            'qtd_pescador' => 1,
             'total_equipe_g' => 5850,
+            'grupo' => 'dupla',
+            'ranking' => ['posicao' => 1, 'de' => 1, 'acima' => null, 'acima_peso_g' => null, 'falta_g' => null],
             'operador' => 'Operador Zé',
         ]);
 
     Queue::assertPushed(ImprimirComprovante::class, fn ($job) => $job->comprovanteId === $comprovante->id);
+});
+
+it('sends the automatic receipts of the other test files to the fake printer, never to the real one', function () {
+    expect(app(Impressora::class))->toBeInstanceOf(ImpressoraFalsa::class);
+});
+
+it('tells the team position, who is right above and how much is missing to reach them', function () {
+    $lider = TorneioEquipe::create(['torneio_id' => $this->torneio->id, 'nome' => 'Equipe 17', 'ordem' => 2]);
+    $doLider = TorneioInscricao::create([
+        'torneio_id' => $this->torneio->id,
+        'equipe_id' => $lider->id,
+        'pescador_id' => Pescador::factory()->create()->id,
+    ]);
+    TorneioCaptura::create(['torneio_id' => $this->torneio->id, 'inscricao_id' => $doLider->id, 'peixe_id' => $this->carpa->id, 'peso_gramas' => 10985, 'tempo' => 1]);
+    TorneioCaptura::create(['torneio_id' => $this->torneio->id, 'inscricao_id' => $this->murilo->id, 'peixe_id' => $this->carpa->id, 'peso_gramas' => 4075, 'tempo' => 1]);
+
+    pesar(Livewire::test('pages::pesagem.index'), $this->wado, $this->tilapia, '1,775');
+
+    expect(TorneioComprovante::sole()->dados['ranking'])->toBe([
+        'posicao' => 2,
+        'de' => 2,
+        'acima' => 'Equipe 17',
+        'acima_peso_g' => 10985,
+        'falta_g' => 5135,
+    ]);
+});
+
+it('prints automatically when nobody has touched the printing switch yet', function () {
+    Configuracao::query()->delete();
+
+    pesar(Livewire::test('pages::pesagem.index'), $this->wado, $this->tilapia, '1,775');
+
+    expect(TorneioComprovante::count())->toBe(1);
+    Queue::assertPushed(ImprimirComprovante::class);
 });
 
 it('prints nothing while printing is switched off', function () {
